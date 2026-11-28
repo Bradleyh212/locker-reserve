@@ -9,11 +9,12 @@ constexpr std::uint32_t HARD_MAX_PULSE_MS = 5000;
 // Output state deliberately makes no claim about the physical latch or door.
 enum class OutputState { Inactive, Active };
 enum class DoorState { Unknown, Open, Closed };
-enum class PulseResult { Started, Busy, InvalidDuration };
+enum class PulseResult { Started, Busy, InvalidDuration, DriverError };
 
 class LockOutput {
  public:
   virtual ~LockOutput() = default;
+  virtual bool startPulse(std::uint32_t) { setActive(true); return true; }
   virtual void setActive(bool active) = 0;
 };
 

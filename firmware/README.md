@@ -39,13 +39,7 @@ No PlatformIO migration is needed. Arduino compiles the `.cpp` files alongside
    at 115200 baud. Output GPIO26 is preloaded LOW before OUTPUT mode or networking.
 4. Verify HTTPS heartbeat 200, firmware version `locker-firmware-0.2`, and sensor
    changes in Devices. GPIO27 uses INPUT_PULLUP; contact to GND means CLOSED.
-5. For the physical test, explicitly enable the private main firmware config and
-   set the API's private `DEVICE_MAX_PULSE_MS` to the desired tested ceiling
-   (at most 5000). Recompile/upload and restart the API after configuration changes.
-   The dashboard uses the smaller server/device limit. Enter the requested
-   duration explicitly: there is no automatic 200 ms default, and the form keeps
-   your chosen duration after submission. Neither ceiling is the requested
-   pulse duration. Begin physical validation with a known tested short pulse.
+5. For supervised physical tests, use the [USB bench profile and disconnected-coil checks](../docs/embedded/supervised-solenoid-bench.md). Its default output ceiling is zero.
 
 Command-line build from the repository root (after configuring Arduino CLI):
 
