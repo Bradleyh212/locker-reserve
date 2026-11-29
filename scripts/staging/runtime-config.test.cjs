@@ -12,9 +12,17 @@ function using(data, fn) {
   finally { fs.rmSync(dir, {recursive:true}); }
 }
 test('existing development env is unchanged without file configuration', () => assert.deepEqual(configuration({NODE_ENV:'development'}), {NODE_ENV:'development'}));
-test('file configuration always disables actuation and local TLS listener', () => using(sample, file => {
-  const result = configuration({STAGING_CONFIG_FILE:file, DEVICE_MAX_PULSE_MS:'5000', CUSTOMER_UNLOCK_PULSE_MS:'5000', DEVICE_TLS_KEY:'private.key'});
-  assert.equal(result.DEVICE_MAX_PULSE_MS, '0'); assert.equal(result.CUSTOMER_UNLOCK_PULSE_MS, '0'); assert.equal(result.DEVICE_TLS_KEY,''); assert.equal(result.NODE_ENV,'production');
+test('only the normal API receives the administrator ceiling', () => using(sample, file => {
+  const env = {STAGING_CONFIG_FILE:file, DEVICE_MAX_PULSE_MS:'5000', CUSTOMER_UNLOCK_PULSE_MS:'0', OTA_ENABLED:'false', DEVICE_TLS_KEY:'private.key'};
+  const result = configuration(env);
+  assert.equal(result.DEVICE_MAX_PULSE_MS, '5000');
+  assert.equal(result.CUSTOMER_UNLOCK_PULSE_MS, '0');
+  assert.equal(result.DEVICE_TLS_KEY, '');
+  for (const ota of [undefined, 'true', 'invalid'])
+    assert.equal(configuration({...env, OTA_ENABLED:ota}).DEVICE_MAX_PULSE_MS, '0');
+  assert.equal(configuration({STAGING_CONFIG_FILE:file}).DEVICE_MAX_PULSE_MS, '0');
+  for (const overrides of [{DEVICE_MAX_PULSE_MS:'5001'}, {CUSTOMER_UNLOCK_PULSE_MS:'200'}])
+    assert.throws(() => configuration({...env, ...overrides}));
 }));
 for (const [field,value] of [['STRIPE_SECRET_KEY','sk_live_fixture'],['JWT_SECRET','short'],['DATABASE_URL','postgresql://locker:fixture@localhost:5433/locker'],['UNEXPECTED_SECRET','forbidden'],['STRIPE_WEBHOOK_SECRET','']])
   test(`rejects invalid ${field} without revealing values`, () => using({...sample,[field]:value}, file => assert.throws(()=>configuration({STAGING_CONFIG_FILE:file}))));

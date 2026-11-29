@@ -10,7 +10,7 @@ The generic image contains the fixed staging origin and verified public CA roots
 
 ## Prepare the server during a separately approved maintenance window
 
-1. After reviewed merge, wait for the main publisher and hold GitHub’s **staging** review. Record its full SHA. Use a root Bash shell in the separate controller checkout. Keep the main-only reviewer rule, existing forced SSH command, allowlist, and both zero pulse ceilings. Keep the private Compose OTA flag absent or false. After operator approval:
+1. After reviewed merge, wait for the main publisher and hold GitHub’s **staging** review. Record its full SHA. Use a root Bash shell in the separate controller checkout. Keep the main-only reviewer rule, existing forced SSH command, allowlist, and zero customer ceiling. Keep the private Compose OTA flag absent or false. After operator approval:
 
    ```bash
    set -euo pipefail
@@ -36,7 +36,7 @@ The generic image contains the fixed staging origin and verified public CA roots
    compose --profile tools run --rm --no-deps --pull never --user 0 --entrypoint sh migrate -ec 'test -z "$(ls -A /firmware)" && chown node:node /firmware && chmod 0700 /firmware'
    ```
 
-   Verify the scratch restore has seven migrations and representative history. Review any existing approval or populated volume before proceeding. Approve the waiting main deployment. Verify its healthy journal, exact SHA, eight finished migrations, five healthy services and both zero ceilings. The receiver owns the migration and application switch. See [backend rollback and incomplete migration recovery](../staging-cd.md#recovery-and-troubleshooting).
+   Verify the scratch restore has seven migrations and representative history. Review any existing approval or populated volume before proceeding. Approve the waiting main deployment. Verify its healthy journal, exact SHA, eight finished migrations, five healthy services and normal API ceilings of 5000 ms for administrators and zero for customers. The receiver owns the migration and application switch. See [backend rollback and incomplete migration recovery](../staging-cd.md#recovery-and-troubleshooting).
 
 2. Schedule a brief proxy interruption after backend health passes. Caddy 2.10.2 uses a single ingress container with its admin API disabled. The local operator command discovers the live bind, compares the mounted bytes with the reviewed pre-OTA policy, checks the proxy image, environment and storage, and validates the staged candidate. It recreates only Caddy, reusing certificates and network settings. It verifies HTTPS authentication responses and private API health. Failed startup or verification triggers restoration from the captured root-owned copy. A failed validation leaves the running proxy alone.
 
@@ -94,7 +94,7 @@ The generic image contains the fixed staging origin and verified public CA roots
    sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py open
    ```
 
-   This recreates the API at the journal’s current immutable image, checks the live flag and both zero ceilings, and blocks deploy/rollback until the window closes. Keep private Compose settings and CI secrets untouched. Use the origin that issued the administrator cookie; for dashboard login set API=https://staging.lockerreserve.com/api. Inspect release history and choose the exact RELEASE_ID returned for this device (use OTA_RELEASE_ID below to distinguish it from the Compose release):
+   This recreates the API at the journal’s current immutable image, checks the effective flag and pulse policy (both zero while open, admin 5000/customer zero after closing), and blocks deploy/rollback until the window closes. Keep private Compose settings and CI secrets untouched. Use the origin that issued the administrator cookie; for dashboard login set API=https://staging.lockerreserve.com/api. Inspect release history and choose the exact RELEASE_ID returned for this device (use OTA_RELEASE_ID below to distinguish it from the Compose release):
 
    ```sh
    curl -fsS -b "$ADMIN_COOKIE_JAR" "$API/v1/admin/firmware-releases?deviceId=$DEVICE_ID"

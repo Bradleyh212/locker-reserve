@@ -53,7 +53,7 @@ def exercise(temp, env, release):
             maintenance.window(value, refs)
             assert (state/'ota-window.json').exists() == (value == 'true')
             assert cd.read('release.json') == journal and cd.read('images.json') == {'fixture': 'unchanged'}
-        print('PASS same-image enable and disable with effective zero ceilings and intact journal', flush=True)
+        print('PASS same-image enable and disable with OTA interlock and customer ceiling zero and intact journal', flush=True)
 
         data = 'immutable simulated application'
         checksum = hashlib.sha256(data.encode()).hexdigest()
