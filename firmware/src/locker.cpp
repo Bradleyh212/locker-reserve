@@ -13,8 +13,11 @@ PulseResult Locker::requestPulse(std::uint32_t durationMs, std::uint32_t nowMs) 
     return PulseResult::InvalidDuration;
   startedAtMs_ = nowMs;
   durationMs_ = durationMs;
+  if (!output_.startPulse(durationMs)) {
+    stop();
+    return PulseResult::DriverError;
+  }
   state_ = OutputState::Active;
-  output_.setActive(true);
   return PulseResult::Started;
 }
 

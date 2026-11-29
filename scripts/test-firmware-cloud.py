@@ -12,6 +12,11 @@ cloud = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud)
 
 
+stage_spec = importlib.util.spec_from_file_location('stage', Path(__file__).with_name('staging-usb-test.py'))
+stage = importlib.util.module_from_spec(stage_spec)
+stage_spec.loader.exec_module(stage)
+
+
 class Profiles(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -33,6 +38,21 @@ class Profiles(unittest.TestCase):
         self.assertIn(json.dumps(self.data['wifi_ssid']), header)
         self.assertEqual(header.count('BEGIN CERTIFICATE'), 2)
         self.assertEqual(os.stat(self.profile).st_mode & 0o777, 0o600)
+
+    def test_staging_test_keeps_identity_and_limits(self):
+        original = cloud.render(self.profile).splitlines()
+        armed = stage.render(self.profile, True).splitlines()
+        for line in original:
+            if not line.startswith(('#define ACTUATION_ENABLED', '#define MAX_PULSE_MS')):
+                self.assertIn(line, armed)
+        self.assertIn('#define MAX_PULSE_MS 0', stage.render(self.profile))
+        self.assertIn('#define MAX_PULSE_MS 200', armed)
+        self.assertIn('#define ACTUATION_ENABLED true', armed)
+        self.assertIn('#define OTA_ENABLED 0', armed)
+        for ms, confirmed in [(0, False), (201, False), (5001, True)]:
+            with self.assertRaises(ValueError):
+                stage.render(self.profile, True, ms, confirmed)
+        self.assertIn('#define MAX_PULSE_MS 5000', stage.render(self.profile, True, 5000, True))
 
     def test_cloud_journal_is_stable_and_separate_from_mac(self):
         first = cloud.render(self.profile)
