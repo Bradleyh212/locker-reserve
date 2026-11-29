@@ -105,10 +105,14 @@ access = json.loads(data)
 check(status == 200 and access['paymentState']=='SUCCEEDED' and not access['available'], 'Paid customer digital key reads through HTTPS but staging is unavailable for pulses')
 check(request(path+'/unlock-requests','POST',{}, {**owned,'Idempotency-Key':str(uuid.uuid4())})[0] == 403, 'Customer unlock denied for an otherwise eligible paid reservation')
 admin = {'Cookie':cookie.split(';')[0]}
-check(request('/api/v1/admin/devices/staging-simulated-device/unlock-requests','POST',{'pulseMs':5000,'reason':'Simulated staging safety regression'},admin)[0] == 403, 'Authenticated administrator unlock denied in staging')
-check(fixture_db('SELECT COUNT(*) FROM "DeviceCommand";', '-At').strip() == '0', 'Denied unlock requests create no device commands')
-# A synthetic already-queued command must not be delivered either.
-fixture_db("""INSERT INTO "DeviceCommand" (id,"deviceId","lockerId","requestedBy",reason,"pulseMs","expiresAt") VALUES ('staging-queued-fixture','staging-simulated-device','staging-fixture-locker','fixture','Simulated pending command',5000,NOW()+INTERVAL '1 hour');""")
-check(request('/v1/device/commands/next',headers={'Authorization':'Bearer '+device_token},api=True)[0] == 204, 'Authenticated simulated device cannot receive an already queued pulse')
-check(fixture_db("SELECT COUNT(*) FROM \"DeviceCommand\" WHERE id='staging-queued-fixture' AND result IS NULL AND \"deliveredAt\" IS NULL;", '-At').strip() == '1', 'Blocked queued command retains its unknown historical outcome')
+route = '/api/v1/admin/devices/staging-simulated-device/unlock-requests'
+pulse = {'pulseMs':5000,'reason':'Isolated smoke test'}
+check(request(route,'POST',pulse)[0] == 401, 'Anonymous administrator request denied')
+check(request(route,'POST',{**pulse,'pulseMs':5001},admin)[0] == 400, 'Ceiling enforced')
+check(fixture_db('SELECT COUNT(*) FROM "DeviceCommand";', '-At').strip() == '0', 'Denied requests leave no commands')
+check(request(route,'POST',pulse,admin)[0] == 202, 'Administrator can queue five seconds for simulated capable device')
+fixture_db('''UPDATE "LockerDevice" SET "actuationEnabled"=false WHERE id='staging-simulated-device';''')
+device_headers = {'Authorization':'Bearer '+device_token}
+check(request('/v1/device/commands/next',headers=device_headers,api=True)[0] == 204, 'Disarmed simulated device cannot receive command')
+check(fixture_db('SELECT COUNT(*) FROM "DeviceCommand" WHERE result IS NULL AND "deliveredAt" IS NULL;', '-At').strip() == '1', 'Undelivered fixture retains its history')
 print('Fixture HTTPS and digital-key safety checks passed; no real Stripe API or physical device was contacted.')

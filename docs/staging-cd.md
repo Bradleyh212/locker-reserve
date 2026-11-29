@@ -84,3 +84,19 @@ If publication fails, check package write access and the public test-key variabl
 Run `python3 scripts/staging/test-cd.py` for failure injection. Run `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_ci_fixture sh scripts/staging/release-images.sh verify` for local image checks. The disposable integration suite is `python3 scripts/staging/test-local.py --build`; it requires free loopback ports 58080 and 58443 and refuses to use an existing fixture project.
 
 At the November 24, 2026 Phase A check on 40adef1, npm audit --omit=dev reported four high API findings and zero web findings. PR #17 updated dependencies after the earlier dependency review. Remediation remains separate from CD. See [the dependency review](security/dependency-review-20261119.md) and [the staging operations guide](linux-staging.md).
+
+## Administrator unlock test
+
+The normal staging API accepts an identified administrator's explicit pulse request up to 5000 ms. Customer access stays disabled. The Devices form uses seconds (0.200 means 200 ms) and caps the input at the smaller of the server and reported device ceilings. A fresh CLOSED heartbeat, enabled device/locker, inactive output, cooldown and clear command history are still required. An accepted request is queued for up to ten seconds. Device authentication, the delivery recheck and the firmware journal remain in effect.
+
+**Deployment approval.** Review and merge the change through the usual PR process. Hold the GitHub staging environment approval. For the final merged SHA, install the reviewed root-owned controller checkout as described above. If upgrading from the pre-OTA release, complete the volume preparation, backup checks and exact-SHA approval for the pending additive migration in the [OTA rollout procedure](embedded/supervised-ota.md). Keep OTA closed. Verify the existing queue is clear and avoid approving an older waiting deployment. Approve only the successful main run for the intended SHA.
+
+After release, confirm the healthy journal and check the API settings without printing its other environment values:
+
+```sh
+sudo docker exec locker-staging-api-1 node -e 'const e=require("./scripts/runtime-config.cjs").configuration(process.env);console.log(e.DEVICE_MAX_PULSE_MS,e.CUSTOMER_UNLOCK_PULSE_MS,e.OTA_ENABLED)'
+```
+
+Expect `5000 0 false`. Check Devices read-only for a fresh heartbeat and the board's reported capability. A board reporting disabled/0 remains ineligible. The standard cloud and OTA artifacts deliberately report disabled. A separate, USB-installed **non-OTA staging test profile** must use the existing staging HTTPS identity, CA and persistent command-journal namespace, explicitly enable actuation, and advertise the independently qualified device ceiling. A local-IP bench image does not target the VPS. Never overwrite the device capability in the database. No migration or deployment automatically sends a pulse.
+
+Before a powered trial, validate the gate waveform with 12 V disconnected, qualify the coil on-time/off-time, voltage/current, MOSFET and thermal limits, and supervise the hardware disconnect. Enter the qualified duration explicitly, beginning with 0.200 seconds. Keep power disconnected during configuration and for any uncertain outcome. To end the test disable the board and use the approved CD rollback or reviewed zero-limit release for the server. A queued/delivered command cannot be recalled by changing the server limit. An OTA maintenance window suppresses both ceilings while open. Closing it restores the normal administrator test policy.

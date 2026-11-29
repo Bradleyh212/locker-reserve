@@ -51,6 +51,22 @@ suite('device HTTP + PostgreSQL integration', () => {
       );
     cookie = 'locker_reserve_admin=' + jwt;
   }, 30000);
+  it('rejects signed sessions without an identified admin before queuing', async () => {
+    for (const actor of [
+      { sub: 'customer', role: 'customer' },
+      { role: 'admin' },
+    ]) {
+      const jwt = await app
+        .get(JwtService)
+        .signAsync(actor, { secret: process.env.JWT_SECRET });
+      await request(app.getHttpServer())
+        .post('/v1/admin/devices/' + deviceId + '/unlock-requests')
+        .set('Cookie', 'locker_reserve_admin=' + jwt)
+        .send({ pulseMs: 5000, reason: 'Fixture test' })
+        .expect(403);
+    }
+    expect(await db.deviceCommand.count({ where: { deviceId } })).toBe(0);
+  });
   afterAll(async () => {
     if (db) {
       await db.deviceCommand.deleteMany({ where: { deviceId } });

@@ -59,7 +59,7 @@ services:
       CORS_ORIGIN: https://${WEB_DOMAIN:?set WEB_DOMAIN}
       TRUSTED_PROXY_IP: ${PROXY_IP:-172.30.88.2}
       REDIS_URL: redis://redis:6379
-      DEVICE_MAX_PULSE_MS: "0"
+      DEVICE_MAX_PULSE_MS: "5000"
       CUSTOMER_UNLOCK_PULSE_MS: "0"
     secrets: [api_config]
     volumes: ["firmware:/firmware:ro"]

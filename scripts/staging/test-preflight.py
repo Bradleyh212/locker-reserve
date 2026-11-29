@@ -38,7 +38,10 @@ class ConfigBoundary(unittest.TestCase):
     def test_proxy_not_in_dynamic_pool(self):
         self.c['networks']['proxy']['ipam']['config'][0]['ip_range'] = '172.30.88.0/24'
         with self.assertRaises(AssertionError): p.verify(self.c)
-    def test_pulses_disabled(self):
+    def test_wrong_admin_ceiling(self):
+        self.c['services']['api']['environment']['DEVICE_MAX_PULSE_MS'] = '5001'
+        with self.assertRaises(AssertionError): p.verify(self.c)
+    def test_customer_pulses_disabled(self):
         self.c['services']['api']['environment']['CUSTOMER_UNLOCK_PULSE_MS'] = '5000'
         with self.assertRaises(AssertionError): p.verify(self.c)
 if __name__ == '__main__': unittest.main()
