@@ -41,7 +41,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(header.count('BEGIN CERTIFICATE'), 2)
         self.assertEqual(os.stat(self.profile).st_mode & 0o777, 0o600)
 
-    def test_unqualified_enabled_cli_leaves_no_flashable_output(self):
+    def test_unacknowledged_enabled_cli_leaves_no_flashable_output(self):
         output = self.folder / 'enabled'
         result = subprocess.run([
             sys.executable, stage.__file__, '--profile', str(self.profile),
@@ -58,7 +58,7 @@ class Profiles(unittest.TestCase):
         self.assertIn('#define ACTUATION_ENABLED false', disabled)
         with self.assertRaises(ValueError):
             stage.render(self.profile, enable=True)
-        armed = stage.render(self.profile, enable=True, confirmed=True).splitlines()
+        armed = stage.render(self.profile, enable=True, acknowledged=True).splitlines()
         for line in original:
             if not line.startswith(('#define ACTUATION_ENABLED', '#define MAX_PULSE_MS')):
                 self.assertIn(line, armed)
@@ -67,9 +67,9 @@ class Profiles(unittest.TestCase):
         self.assertIn('#define MAX_PULSE_MS 200', stage.render(self.profile, True, 200))
         self.assertIn('#define ACTUATION_ENABLED true', armed)
         self.assertIn('#define OTA_ENABLED 0', armed)
-        for ms, confirmed in [(0, False), (201, False), (5001, True)]:
+        for ms, acknowledged in [(0, False), (201, False), (5001, True)]:
             with self.assertRaises(ValueError):
-                stage.render(self.profile, True, ms, confirmed)
+                stage.render(self.profile, True, ms, acknowledged)
         self.assertIn('#define MAX_PULSE_MS 5000', stage.render(self.profile, True, 5000, True))
 
     def test_cloud_journal_is_stable_and_separate_from_mac(self):

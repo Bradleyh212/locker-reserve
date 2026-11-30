@@ -13,15 +13,15 @@ spec.loader.exec_module(cloud)
 DEFAULT_MAX_PULSE_MS = 5000
 
 
-class RatingsRequired(ValueError):
+class AcknowledgmentRequired(ValueError):
     """Safe to display: contains no profile or credential fields."""
 
 
-def render(profile, enable=False, maximum=DEFAULT_MAX_PULSE_MS, confirmed=False):
+def render(profile, enable=False, maximum=DEFAULT_MAX_PULSE_MS, acknowledged=False):
     if not 1 <= maximum <= 5000:
         raise ValueError('Invalid pulse ceiling')
-    if enable and maximum > 200 and not confirmed:
-        raise RatingsRequired('Enabled build refused before compilation: coil on-time, cooldown and driver thermal ratings require verification.')
+    if enable and maximum > 200 and not acknowledged:
+        raise AcknowledgmentRequired('Enabled build refused before compilation: use --acknowledge-unverified-ratings to acknowledge unknown coil on-time, cooldown and driver thermal limits.')
     return cloud.render_profile(profile, [
         '#define OTA_ENABLED 0',
         '#define SUPERVISED_USB_BENCH 1',
@@ -37,18 +37,19 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--enable-actuation', action='store_true')
     parser.add_argument('--max-pulse-ms', type=int, default=DEFAULT_MAX_PULSE_MS)
-    parser.add_argument('--confirm-electrical-and-thermal-ratings', action='store_true')
+    parser.add_argument('--acknowledge-unverified-ratings', action='store_true',
+                        help='Acknowledge that five-second hardware operation is unverified; build only.')
     args = parser.parse_args()
     os.umask(0o077)
     header = render(args.profile, args.enable_actuation, args.max_pulse_ms,
-                    args.confirm_electrical_and_thermal_ratings)
+                    args.acknowledge_unverified_ratings)
     cloud.build(header, args.output.resolve(), 'arduino-cli')
 
 
 if __name__ == '__main__':
     try:
         main()
-    except RatingsRequired as error:
+    except AcknowledgmentRequired as error:
         raise SystemExit(str(error))
     except Exception:
         raise SystemExit('Build refused or failed. Check options, private profile and private build log.')

@@ -16,14 +16,14 @@ python3 scripts/staging-usb-test.py --profile "$CLOUD/profile.json" \
 
 The builder requires a fresh output directory. This preparation image targets 5000 ms and reports `maxPulseMs=5000` with `actuationEnabled=false` if installed. USB arming and dashboard requests remain blocked. The currently installed firmware keeps reporting its own settings until a separately approved upload.
 
-**Qualification for the enabled image.** The available coil specification says 12 V, 1.1 A, intermittent use. The wiring record identifies an XY-MOS module. Neither record establishes the coil's allowable five-second on-time, off-time and temperature limits, or the installed switch's capacity at the actual GPIO26 drive voltage. Record the exact coil and driver markings, manufacturer limits, flyback protection, supply voltage, load current, and driver/coil thermal margin. Verify that the existing command cooldown meets the required off-time. If the parts cannot be identified or the permitted on-time is shorter, leave the five-second build disabled.
+**Operator acknowledgment for the enabled build:** “I am preparing a supervised prototype with a 5000 ms software ceiling. The installed coil’s allowable on-time and cooldown and the XY-MOS driver’s electrical and thermal margins are unverified.” The builder requires an explicit acknowledgment when enabling durations above 200 ms. It compiles a private image without flashing or issuing a command. The coil is specified as 12 V, 1.1 A, intermittent duty; its allowable powered duration still needs to be established separately.
 
-Only after the responsible operator verifies those limits for the installed hardware may they build the enabled image:
+Build the enabled image in a fresh private directory:
 
 ```sh
 IMAGE="$CLOUD/build-staging-usb-test-5000-enabled-v1"
 python3 scripts/staging-usb-test.py --profile "$CLOUD/profile.json" \
-  --enable-actuation --max-pulse-ms 5000 --confirm-electrical-and-thermal-ratings \
+  --enable-actuation --max-pulse-ms 5000 --acknowledge-unverified-ratings \
   --output "$IMAGE"
 ```
 
@@ -40,7 +40,7 @@ With that image installed, an eligible device advertises 5000 ms and the adminis
    "$TOOL" --chip esp32 --port "$PORT" flash-id
    ```
 
-3. For an actuation-enabled test, check that the qualified build command above exited successfully and created its **new** private output directory. A ratings refusal happens before compilation and creates no image. The disabled preparation image also has a 5000 ms ceiling, so its ceiling alone cannot identify an enabled build. After upload, verify both the fresh device-reported actuation flag and its maximum before arming.
+3. For an actuation-enabled test, check that the enabled build command above exited successfully and created its **new** private output directory. If acknowledgment is missing, the builder exits before compilation and creates no image. The disabled preparation image also has a 5000 ms ceiling, so its ceiling alone cannot identify an enabled build. After upload, verify both the fresh device-reported actuation flag and its maximum before arming.
 
 4. From the firmware branch checkout, run the guarded upload **only after the preceding inspection**. This compares the live table at 0x8000 with the actual compiled table before uploading; the upload uses sector writes and explicitly disables whole-flash erase. Keep NVS and the cloud namespace intact. Avoid merged full-flash images or erase commands. A mismatch needs investigation before proceeding.
 
@@ -62,7 +62,7 @@ With that image installed, an eligible device advertises 5000 ms and the adminis
 
 ## Verify reconnection and perform one requested pulse
 
-1. From an allowlisted network sign in to the [staging administrator dashboard](https://staging.lockerreserve.com/lockers). Under **Lockers**, choose the existing physical locker and **Manage**. Verify fresh heartbeats for the same device, reed OPEN then CLOSED, and output inactive. The device heartbeat version is `locker-staging-usb-test-1`. With the qualified enabled image a ready test form shows **Maximum 5 s**. With the disabled preparation image, stop here; the unlock form remains unavailable. When blocked, the drawer shows the reason. The effective maximum is the smaller of server and device limits.
+1. From an allowlisted network sign in to the [staging administrator dashboard](https://staging.lockerreserve.com/lockers). Under **Lockers**, choose the existing physical locker and **Manage**. Verify fresh heartbeats for the same device, reed OPEN then CLOSED, and output inactive. The device heartbeat version is `locker-staging-usb-test-1`. With the enabled image a ready test form shows **Maximum 5 s**. With the disabled preparation image, stop here; the unlock form remains unavailable. When blocked, the drawer shows the reason. The effective maximum is the smaller of server and device limits.
 2. First keep coil power disconnected. With an empty queue, fresh CLOSED contact and the gate LOW, type `ARM ONE` followed by newline in Serial Monitor. Wait for the one-command acknowledgment. This is an additional local authorization. It lasts 30 seconds and is lost on consumption or reset. Type a blank line and wait for “Bench disarmed” to cancel before submitting a request.
 3. Within that window enter **0.200** in **Duration (seconds)**, choose **Bench test** as the audit reason, confirm you can see the clear mechanism, and click **Send unlock pulse** exactly once. The form can remember an earlier duration. A queued command expires after ten seconds. Check command history and scope GPIO26/gate relative to the source for one approximately 200 ms HIGH interval followed by LOW. Check gate LOW across startup and reset. Dashboard completion alone cannot verify motion. GPIO27 must report a fresh, stable CLOSED state before actuation.
 4. For the first powered trial, confirm the hardware supports even the proposed 200 ms on-time. With power off, reconnect the coil; keep a current-limited fused supply and an accessible physical disconnect. After the cooldown and terminal result, verify gate LOW, apply supply power and repeat steps 2–3 once. Record current, waveform, plunger movement and return to LOW. Disconnect coil power afterward. On reset, unexpected movement or uncertain acknowledgment, cut coil power and inspect the history before considering a new command.
