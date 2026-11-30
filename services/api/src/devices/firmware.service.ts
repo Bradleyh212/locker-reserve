@@ -23,6 +23,25 @@ const DEFAULT_DELIVERED_GRACE_MS = 300000;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
+function dashboardFamily(version: string | null) {
+  return version?.startsWith('ota-dashboard-') === true;
+}
+
+function dashboardWindowDisarmed() {
+  return (
+    process.env.DEVICE_MAX_PULSE_MS === '0' &&
+    process.env.CUSTOMER_UNLOCK_PULSE_MS === '0'
+  );
+}
+
+function mayDeliver(installed: string | null, target: string) {
+  const dashboard = dashboardFamily(target);
+  return (
+    dashboardFamily(installed) === dashboard &&
+    (!dashboard || dashboardWindowDisarmed())
+  );
+}
+
 @Injectable()
 export class FirmwareService {
   constructor(private readonly db: PrismaService) {}
@@ -136,7 +155,7 @@ export class FirmwareService {
     });
   }
 
-  async next(deviceId: string) {
+  async next(deviceId: string, installed: string | null) {
     this.requireEnabled();
     const now = new Date();
     const graceStart = new Date(
@@ -160,6 +179,7 @@ export class FirmwareService {
     });
 
     for (const update of updates) {
+      if (!mayDeliver(installed, update.release.version)) continue;
       try {
         await this.releaseFile(update.release);
       } catch {
@@ -187,7 +207,7 @@ export class FirmwareService {
     return null;
   }
 
-  async download(deviceId: string, updateId: string) {
+  async download(deviceId: string, updateId: string, installed: string | null) {
     this.requireEnabled();
     const update = await this.db.firmwareUpdate.findUnique({
       where: { id: updateId },
@@ -203,7 +223,8 @@ export class FirmwareService {
     const allowed = update.deliveredAt
       ? update.deliveredAt.getTime() + graceMs > now
       : update.expiresAt.getTime() > now;
-    if (!allowed) throw new NotFoundException();
+    if (!allowed || !mayDeliver(installed, update.release.version))
+      throw new NotFoundException();
     const bytes = await this.releaseFile(update.release);
     return { sizeBytes: bytes.length, stream: Readable.from([bytes]) };
   }
@@ -328,13 +349,15 @@ export class FirmwareService {
       )
         throw new ConflictException('Device is disabled or offline');
 
-      if (
-        device.outputState !== 'INACTIVE' ||
-        device.actuationEnabled !== false ||
-        device.maxPulseMs !== 0
-      )
+      const dashboard = dashboardFamily(device.firmwareVersion);
+      const compatible = dashboard
+        ? device.actuationEnabled === true &&
+          device.maxPulseMs === 5000 &&
+          dashboardWindowDisarmed()
+        : device.actuationEnabled === false && device.maxPulseMs === 0;
+      if (device.outputState !== 'INACTIVE' || !compatible)
         throw new ConflictException(
-          'OTA requires an inactive, non-actuating device',
+          'OTA requires an idle compatible device and a disarmed maintenance window',
         );
 
       const release = await tx.firmwareRelease.findUnique({
@@ -342,6 +365,10 @@ export class FirmwareService {
       });
       if (!release || release.deviceId !== deviceId)
         throw new NotFoundException('Firmware release not found for device');
+      if (dashboardFamily(release.version) !== dashboard)
+        throw new ConflictException(
+          'Firmware family must match the installed bootstrap',
+        );
       if (
         !Number.isInteger(release.sizeBytes) ||
         release.sizeBytes <= 0 ||

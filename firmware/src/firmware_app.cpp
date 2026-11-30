@@ -23,17 +23,21 @@
 #include "../include/config.example.h"
 #endif
 
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
 #include "../include/bench_pulse.h"
 #include "../include/bench_gpio_output.h"
 #include <driver/gpio.h>
-static_assert(!OTA_ENABLED, "USB bench and OTA profiles are mutually exclusive");
+static_assert(!OTA_ENABLED || OTA_DASHBOARD_PROFILE, "Only dashboard OTA uses the timed output driver");
 #endif
 #include "../include/version.h"
 #include "../include/ota_update.h"
 #if OTA_ENABLED
 #include "../include/ota_identity.h"
-static_assert(!ACTUATION_ENABLED && MAX_PULSE_MS == 0, "OTA supports the non-actuating profile only");
+#if OTA_DASHBOARD_PROFILE
+static_assert(ACTUATION_ENABLED && MAX_PULSE_MS == 5000, "Dashboard OTA uses the tested pulse ceiling");
+#else
+static_assert(!ACTUATION_ENABLED && MAX_PULSE_MS == 0, "Standard OTA is non-actuating");
+#endif
 #endif
 
 // Keep the existing Mac journal by default. Cloud builds use an identity-scoped
@@ -60,7 +64,7 @@ static_assert(
   "Set a validated maximum before enabling"
 );
 
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
 locker::bench::GpioOutput output;
 #else
 class GpioOutput : public locker::LockOutput {
@@ -352,7 +356,7 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   cJSON_AddBoolToObject(
     b,
     "actuationEnabled",
-    ACTUATION_ENABLED && storageReady && !reportBlocked
+    ACTUATION_ENABLED && storageReady && !reportBlocked && !otaHealthGateOpen()
   );
 
   cJSON_AddNumberToObject(
@@ -596,7 +600,7 @@ void poll() {
     return;
   }
 #endif
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
   if (!output.prepare()) {
     output.setActive(false);
     outcome = "REJECTED";
@@ -653,7 +657,7 @@ void poll() {
 // --------------------------------------------------
 
 void begin() {
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
   gpio_set_level(GPIO_NUM_26, 0);
 #endif
   digitalWrite(OUTPUT_PIN, LOW);
@@ -1006,7 +1010,7 @@ void run() {
 
   const bool connectionLost = wasActive && WiFi.status() != WL_CONNECTED;
   bool reedInterrupted = false;
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
   const bool safeContact = doorAllowsPulse();
   reedInterrupted = wasActive && !safeContact;
 #endif
@@ -1147,7 +1151,7 @@ void run() {
       report();
     }
     else if (
-      diagnostics.canPoll(storageReady)
+      diagnostics.canPoll(storageReady) && !otaHealthGateOpen()
     ) {
 
       poll();

@@ -27,7 +27,10 @@ export class DeviceFirmwareController {
   @Get('next')
   async next(@Headers('authorization') auth: string, @Res() res: Response) {
     const device = await this.devices.authenticate(auth);
-    const manifest = await this.firmware.next(device.id);
+    const manifest = await this.firmware.next(
+      device.id,
+      device.firmwareVersion,
+    );
     res.setHeader('Cache-Control', 'no-store');
     return manifest ? res.status(200).json(manifest) : res.status(204).send();
   }
@@ -39,7 +42,11 @@ export class DeviceFirmwareController {
     @Res() res: Response,
   ) {
     const device = await this.devices.authenticate(auth);
-    const download = await this.firmware.download(device.id, id);
+    const download = await this.firmware.download(
+      device.id,
+      id,
+      device.firmwareVersion,
+    );
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Length', String(download.sizeBytes));
     res.setHeader('Cache-Control', 'no-store');
