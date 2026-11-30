@@ -13,11 +13,15 @@ spec.loader.exec_module(cloud)
 DEFAULT_MAX_PULSE_MS = 5000
 
 
+class RatingsRequired(ValueError):
+    """Safe to display: contains no profile or credential fields."""
+
+
 def render(profile, enable=False, maximum=DEFAULT_MAX_PULSE_MS, confirmed=False):
     if not 1 <= maximum <= 5000:
         raise ValueError('Invalid pulse ceiling')
     if enable and maximum > 200 and not confirmed:
-        raise ValueError('Longer on-time requires verified electrical and thermal ratings')
+        raise RatingsRequired('Enabled build refused before compilation: coil on-time, cooldown and driver thermal ratings require verification.')
     return cloud.render_profile(profile, [
         '#define OTA_ENABLED 0',
         '#define SUPERVISED_USB_BENCH 1',
@@ -44,5 +48,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except RatingsRequired as error:
+        raise SystemExit(str(error))
     except Exception:
         raise SystemExit('Build refused or failed. Check options, private profile and private build log.')

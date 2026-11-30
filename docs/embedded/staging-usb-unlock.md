@@ -40,7 +40,9 @@ With that image installed, an eligible device advertises 5000 ms and the adminis
    "$TOOL" --chip esp32 --port "$PORT" flash-id
    ```
 
-3. From the firmware branch checkout, run the guarded upload **only after the preceding inspection**. This compares the live table at 0x8000 with the actual compiled table before uploading; the upload uses sector writes and explicitly disables whole-flash erase. Keep NVS and the cloud namespace intact. Avoid merged full-flash images or erase commands. A mismatch needs investigation before proceeding.
+3. For an actuation-enabled test, check that the qualified build command above exited successfully and created its **new** private output directory. A ratings refusal happens before compilation and creates no image. The disabled preparation image also has a 5000 ms ceiling, so its ceiling alone cannot identify an enabled build. After upload, verify both the fresh device-reported actuation flag and its maximum before arming.
+
+4. From the firmware branch checkout, run the guarded upload **only after the preceding inspection**. This compares the live table at 0x8000 with the actual compiled table before uploading; the upload uses sector writes and explicitly disables whole-flash erase. Keep NVS and the cloud namespace intact. Avoid merged full-flash images or erase commands. A mismatch needs investigation before proceeding.
 
    ```sh
    (
@@ -56,7 +58,7 @@ With that image installed, an eligible device advertises 5000 ms and the adminis
    )
    ```
 
-4. Open Arduino IDE Serial Monitor on the same port at **115200 baud**, line ending **Newline**. Wait for time synchronization, validated HTTPS, a successful heartbeat, and recovery of any pending result. Stop if storage or reporting is blocked. Investigate an UNKNOWN result using command history; erasing the journal can defeat replay protection.
+5. Open Arduino IDE Serial Monitor on the same port at **115200 baud**, line ending **Newline**. Wait for time synchronization, validated HTTPS, a successful heartbeat, and recovery of any pending result. Stop if storage or reporting is blocked. Investigate an UNKNOWN result using command history; erasing the journal can defeat replay protection.
 
 ## Verify reconnection and perform one requested pulse
 

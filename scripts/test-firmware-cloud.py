@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -38,6 +40,16 @@ class Profiles(unittest.TestCase):
         self.assertIn(json.dumps(self.data['wifi_ssid']), header)
         self.assertEqual(header.count('BEGIN CERTIFICATE'), 2)
         self.assertEqual(os.stat(self.profile).st_mode & 0o777, 0o600)
+
+    def test_unqualified_enabled_cli_leaves_no_flashable_output(self):
+        output = self.folder / 'enabled'
+        result = subprocess.run([
+            sys.executable, stage.__file__, '--profile', str(self.profile),
+            '--enable-actuation', '--max-pulse-ms', '5000', '--output', str(output)
+        ], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refused before compilation', result.stderr)
+        self.assertFalse(output.exists())
 
     def test_staging_test_keeps_identity_and_limits(self):
         original = cloud.render(self.profile).splitlines()
