@@ -10,17 +10,20 @@ cloud = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud)
 
 
-def render(profile, enable=False, maximum=200, confirmed=False):
+DEFAULT_MAX_PULSE_MS = 5000
+
+
+def render(profile, enable=False, maximum=DEFAULT_MAX_PULSE_MS, confirmed=False):
     if not 1 <= maximum <= 5000:
         raise ValueError('Invalid pulse ceiling')
-    if maximum > 200 and not confirmed:
+    if enable and maximum > 200 and not confirmed:
         raise ValueError('Longer on-time requires verified electrical and thermal ratings')
     return cloud.render_profile(profile, [
         '#define OTA_ENABLED 0',
         '#define SUPERVISED_USB_BENCH 1',
         '#define STAGING_USB_ACTUATION_TEST 1',
         '#define ACTUATION_ENABLED ' + ('true' if enable else 'false'),
-        f'#define MAX_PULSE_MS {maximum if enable else 0}',
+        f'#define MAX_PULSE_MS {maximum}',
     ])
 
 
@@ -29,7 +32,7 @@ def main():
     parser.add_argument('--profile', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--enable-actuation', action='store_true')
-    parser.add_argument('--max-pulse-ms', type=int, default=200)
+    parser.add_argument('--max-pulse-ms', type=int, default=DEFAULT_MAX_PULSE_MS)
     parser.add_argument('--confirm-electrical-and-thermal-ratings', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)

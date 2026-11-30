@@ -41,12 +41,18 @@ class Profiles(unittest.TestCase):
 
     def test_staging_test_keeps_identity_and_limits(self):
         original = cloud.render(self.profile).splitlines()
-        armed = stage.render(self.profile, True).splitlines()
+        disabled = stage.render(self.profile).splitlines()
+        self.assertIn('#define MAX_PULSE_MS 5000', disabled)
+        self.assertIn('#define ACTUATION_ENABLED false', disabled)
+        with self.assertRaises(ValueError):
+            stage.render(self.profile, enable=True)
+        armed = stage.render(self.profile, enable=True, confirmed=True).splitlines()
         for line in original:
             if not line.startswith(('#define ACTUATION_ENABLED', '#define MAX_PULSE_MS')):
                 self.assertIn(line, armed)
-        self.assertIn('#define MAX_PULSE_MS 0', stage.render(self.profile))
-        self.assertIn('#define MAX_PULSE_MS 200', armed)
+        self.assertIn('#define MAX_PULSE_MS 0', original)
+        self.assertIn('#define MAX_PULSE_MS 5000', armed)
+        self.assertIn('#define MAX_PULSE_MS 200', stage.render(self.profile, True, 200))
         self.assertIn('#define ACTUATION_ENABLED true', armed)
         self.assertIn('#define OTA_ENABLED 0', armed)
         for ms, confirmed in [(0, False), (201, False), (5001, True)]:

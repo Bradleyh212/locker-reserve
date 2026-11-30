@@ -9,13 +9,25 @@ Use Arduino-ESP32 3.3.12 and the branch containing this guide. Set the profile p
 ```sh
 umask 077
 CLOUD="$HOME/Developer/Desmornes Inc./locker-reserve/.device-local/cloud"
-IMAGE="$CLOUD/build-staging-usb-test-200-v1"
-# Skip compilation if using the private image already prepared in this directory.
+IMAGE="$CLOUD/build-staging-usb-test-5000-disabled-v1"
 python3 scripts/staging-usb-test.py --profile "$CLOUD/profile.json" \
-  --enable-actuation --max-pulse-ms 200 --output "$IMAGE"
+  --max-pulse-ms 5000 --output "$IMAGE"
 ```
 
-The builder requires a new output directory. Omitting `--enable-actuation` produces a disabled build with a zero ceiling. An enabled build defaults to 200 ms. Raising the ceiling above 200 requires `--confirm-electrical-and-thermal-ratings` and a new USB build. Verify the manufacturer's maximum on-time and cooling interval at the actual voltage, current and ambient temperature, the measured gate-drive voltage, flyback protection, and driver/wiring thermal margins. The intermittent-duty description alone does not establish a five-second rating. Both the API and firmware reject durations above 5000 ms.
+The builder requires a fresh output directory. This preparation image targets 5000 ms and reports `maxPulseMs=5000` with `actuationEnabled=false` if installed. USB arming and dashboard requests remain blocked. The currently installed firmware keeps reporting its own settings until a separately approved upload.
+
+**Qualification for the enabled image.** The available coil specification says 12 V, 1.1 A, intermittent use. The wiring record identifies an XY-MOS module. Neither record establishes the coil's allowable five-second on-time, off-time and temperature limits, or the installed switch's capacity at the actual GPIO26 drive voltage. Record the exact coil and driver markings, manufacturer limits, flyback protection, supply voltage, load current, and driver/coil thermal margin. Verify that the existing command cooldown meets the required off-time. If the parts cannot be identified or the permitted on-time is shorter, leave the five-second build disabled.
+
+Only after the responsible operator verifies those limits for the installed hardware may they build the enabled image:
+
+```sh
+IMAGE="$CLOUD/build-staging-usb-test-5000-enabled-v1"
+python3 scripts/staging-usb-test.py --profile "$CLOUD/profile.json" \
+  --enable-actuation --max-pulse-ms 5000 --confirm-electrical-and-thermal-ratings \
+  --output "$IMAGE"
+```
+
+With that image installed, an eligible device advertises 5000 ms and the administrator can select a shorter duration. Every pulse still needs fresh one-shot USB authorization and a new administrator command. Start signal verification at 0.200 seconds. The builder also accepts an explicitly lower qualified device maximum.
 
 ## USB upload after operator approval
 
@@ -48,7 +60,7 @@ The builder requires a new output directory. Omitting `--enable-actuation` produ
 
 ## Verify reconnection and perform one requested pulse
 
-1. From an allowlisted network sign in to the [staging administrator dashboard](https://staging.lockerreserve.com/lockers). Under **Lockers**, choose the existing physical locker and **Manage**. Verify fresh heartbeats for the same device, reed OPEN then CLOSED, and output inactive. The device heartbeat version is `locker-staging-usb-test-1`. A ready test form shows **Maximum 0.2 s** for this first image. When blocked, the drawer shows the reason. The effective maximum is the smaller of server and device limits.
+1. From an allowlisted network sign in to the [staging administrator dashboard](https://staging.lockerreserve.com/lockers). Under **Lockers**, choose the existing physical locker and **Manage**. Verify fresh heartbeats for the same device, reed OPEN then CLOSED, and output inactive. The device heartbeat version is `locker-staging-usb-test-1`. With the qualified enabled image a ready test form shows **Maximum 5 s**. With the disabled preparation image, stop here; the unlock form remains unavailable. When blocked, the drawer shows the reason. The effective maximum is the smaller of server and device limits.
 2. First keep coil power disconnected. With an empty queue, fresh CLOSED contact and the gate LOW, type `ARM ONE` followed by newline in Serial Monitor. Wait for the one-command acknowledgment. This is an additional local authorization. It lasts 30 seconds and is lost on consumption or reset. Type a blank line and wait for “Bench disarmed” to cancel before submitting a request.
 3. Within that window enter **0.200** in **Duration (seconds)**, choose **Bench test** as the audit reason, confirm you can see the clear mechanism, and click **Send unlock pulse** exactly once. The form can remember an earlier duration. A queued command expires after ten seconds. Check command history and scope GPIO26/gate relative to the source for one approximately 200 ms HIGH interval followed by LOW. Check gate LOW across startup and reset. Dashboard completion alone cannot verify motion. GPIO27 must report a fresh, stable CLOSED state before actuation.
 4. For the first powered trial, confirm the hardware supports even the proposed 200 ms on-time. With power off, reconnect the coil; keep a current-limited fused supply and an accessible physical disconnect. After the cooldown and terminal result, verify gate LOW, apply supply power and repeat steps 2–3 once. Record current, waveform, plunger movement and return to LOW. Disconnect coil power afterward. On reset, unexpected movement or uncertain acknowledgment, cut coil power and inspect the history before considering a new command.
