@@ -42,12 +42,27 @@ int main() {
   assert(permit.consume(11, 10001, 200, 200));
   assert(!permit.consume(12, 10001, 200, 200)); // duplicate never gets a second grant
 
-  for (int requested : {-1, 0, 1, 200, 4999, 5000, 5001}) {
+  for (int requested : {-1, 0, 1, 200, 500, 1000, 4999, 5000, 5001}) {
     permit.arm(10, 10000);
     assert(permit.consume(11, 10001, requested, 5000, true) ==
            (requested >= 1 && requested <= 5000));
     assert(!permit.consume(12, 10001, requested, 5000, true));
   }
+  // A fresh staging grant drives the requested duration, including sub-maximum pulses.
+  for (unsigned requested : {200u, 500u, 1000u, 5000u}) {
+    FakeLockOutput output;
+    Locker staging(output, 5000);
+    permit.arm(0, 10000);
+    assert(permit.consume(29999, 10001, requested, 5000, true));
+    assert(staging.requestPulse(requested, 29999) == PulseResult::Started);
+    staging.tick(29999 + requested - 1);
+    assert(output.active());
+    staging.tick(29999 + requested);
+    assert(!output.active() && output.activationCount() == 1);
+    permit.arm(0, 10000);
+    assert(!permit.consume(30000, 10001, requested, 5000, true));
+  }
+
   FakeLockOutput pin;
   Locker controller(pin, 200);
   assert(controller.requestPulse(200, 0) == PulseResult::Started);
