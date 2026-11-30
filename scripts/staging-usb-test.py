@@ -24,7 +24,6 @@ def render(profile, enable=False, maximum=DEFAULT_MAX_PULSE_MS, acknowledged=Fal
         raise AcknowledgmentRequired('Enabled build refused before compilation: use --acknowledge-unverified-ratings to acknowledge unknown coil on-time, cooldown and driver thermal limits.')
     return cloud.render_profile(profile, [
         '#define OTA_ENABLED 0',
-        '#define SUPERVISED_USB_BENCH 1',
         '#define STAGING_USB_ACTUATION_TEST 1',
         '#define ACTUATION_ENABLED ' + ('true' if enable else 'false'),
         f'#define MAX_PULSE_MS {maximum}',

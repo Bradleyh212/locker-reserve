@@ -67,6 +67,8 @@ class Profiles(unittest.TestCase):
         self.assertIn('#define MAX_PULSE_MS 200', stage.render(self.profile, True, 200))
         self.assertIn('#define ACTUATION_ENABLED true', armed)
         self.assertIn('#define OTA_ENABLED 0', armed)
+        self.assertIn('#define STAGING_USB_ACTUATION_TEST 1', armed)
+        self.assertFalse(any('SUPERVISED_USB_BENCH' in line for line in armed))
         for ms, acknowledged in [(0, False), (201, False), (5001, True)]:
             with self.assertRaises(ValueError):
                 stage.render(self.profile, True, ms, acknowledged)
