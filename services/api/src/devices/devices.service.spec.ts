@@ -204,6 +204,52 @@ describe('device command boundaries', () => {
       jest.useRealTimers();
     }
   });
+  it.each([true, false])(
+    'enforces the staging deadline on the server (completion recorded: %s)',
+    async (completed) => {
+      jest.useFakeTimers();
+      const previous = process.env.ADMIN_UNLOCK_COOLDOWN_MS;
+      process.env.ADMIN_UNLOCK_COOLDOWN_MS = '5000';
+      try {
+        ready();
+        const start = Date.now();
+        const command = {
+          issuedAt: new Date(completed ? start - 10000 : start),
+          completedAt: completed ? new Date(start) : null,
+          result: 'OUTPUT_PULSE_COMPLETED',
+        };
+        const device = await db.lockerDevice.findUnique();
+        db.lockerDevice.findMany.mockResolvedValue([
+          { ...device, commands: [command] },
+        ]);
+        db.deviceCommand.findFirst.mockResolvedValue(command);
+        db.deviceCommand.create.mockResolvedValue({ id: 'c' });
+        const enqueue = () =>
+          service.enqueue('d', { pulseMs: 100, reason: 'test' }, 'admin');
+        jest.advanceTimersByTime(4999);
+        const deadline = new Date(start + 5000);
+        expect((await service.list())[0].unlock).toMatchObject({
+          allowed: false,
+          cooldownUntil: deadline,
+        });
+        await expect(enqueue()).rejects.toMatchObject({
+          response: { code: 'COOLDOWN', retryAt: deadline },
+        });
+        expect(db.deviceCommand.create).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect((await service.list())[0].unlock).toMatchObject({
+          allowed: true,
+          cooldownUntil: null,
+        });
+        await expect(enqueue()).resolves.toMatchObject({ status: 'QUEUED' });
+        expect(db.deviceCommand.create).toHaveBeenCalledTimes(1);
+      } finally {
+        if (previous === undefined) delete process.env.ADMIN_UNLOCK_COOLDOWN_MS;
+        else process.env.ADMIN_UNLOCK_COOLDOWN_MS = previous;
+        jest.useRealTimers();
+      }
+    },
+  );
   it('blocks unresolved commands even after their expiry', async () => {
     ready();
     db.deviceCommand.count.mockResolvedValue(1);

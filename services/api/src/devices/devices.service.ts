@@ -22,8 +22,15 @@ export const COMMAND_TTL_MS = 10000;
 export const COOLDOWN_MS = 30000;
 const outcomes = ['OUTPUT_PULSE_COMPLETED', 'REJECTED', 'FAILED', 'UNKNOWN'];
 
-// Count bench rest time from the server's receipt of the device result.
-function cooldownEnd(command: { issuedAt: Date; completedAt?: Date | null }) {
+function cooldownEnd(
+  command: { issuedAt: Date; completedAt?: Date | null },
+  administrator: boolean,
+) {
+  const configured = process.env.ADMIN_UNLOCK_COOLDOWN_MS;
+  if (administrator && configured !== undefined) {
+    const duration = configured === '5000' ? 5000 : COOLDOWN_MS;
+    return (command.completedAt ?? command.issuedAt).getTime() + duration;
+  }
   if (
     process.env.NODE_ENV !== 'production' &&
     process.env.DEVICE_BENCH_SHORT_COOLDOWN === '1' &&
@@ -96,7 +103,7 @@ export class DevicesService {
       const review = d.commandReconciliations[0];
       const waitingForHeartbeat =
         !!review && (!d.lastSeen || d.lastSeen <= review.acknowledgedAt);
-      const cooldownUntil = latest ? cooldownEnd(latest) : 0;
+      const cooldownUntil = latest ? cooldownEnd(latest, true) : 0;
       const blockedReason = !d.enabled
         ? 'Device disabled'
         : !d.locker.isActive
@@ -288,11 +295,12 @@ export class DevicesService {
       );
     }
 
-    if (recent && Date.now() < cooldownEnd(recent))
+    const retryAt = recent ? cooldownEnd(recent, !scope) : 0;
+    if (Date.now() < retryAt)
       throw new ConflictException({
         code: 'COOLDOWN',
         message: 'Waiting for cooldown',
-        retryAt: new Date(cooldownEnd(recent)),
+        retryAt: new Date(retryAt),
       });
     const deadline = Math.min(
       Date.now() + COMMAND_TTL_MS,

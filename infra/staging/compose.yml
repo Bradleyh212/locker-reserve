@@ -60,6 +60,7 @@ services:
       TRUSTED_PROXY_IP: ${PROXY_IP:-172.30.88.2}
       REDIS_URL: redis://redis:6379
       DEVICE_MAX_PULSE_MS: "5000"
+      ADMIN_UNLOCK_COOLDOWN_MS: "${ADMIN_UNLOCK_COOLDOWN_MS:-5000}"
       CUSTOMER_UNLOCK_PULSE_MS: "0"
     secrets: [api_config]
     volumes: ["firmware:/firmware:ro"]
