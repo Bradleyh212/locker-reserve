@@ -60,10 +60,12 @@ describe('firmware OTA service', () => {
 
   it('refuses OTA operations while disabled', async () => {
     process.env.OTA_ENABLED = 'false';
-    await expect(service.next('d')).rejects.toThrow('Firmware OTA is disabled');
-    await expect(service.download('d', 'update-1')).rejects.toThrow(
+    await expect(service.next('d', 'ota-1-fixture')).rejects.toThrow(
       'Firmware OTA is disabled',
     );
+    await expect(
+      service.download('d', 'update-1', 'ota-1-fixture'),
+    ).rejects.toThrow('Firmware OTA is disabled');
     await expect(
       service.result('d', 'update-1', { result: 'FAILED' }),
     ).rejects.toThrow('Firmware OTA is disabled');
@@ -95,7 +97,12 @@ describe('firmware OTA service', () => {
     };
     db.firmwareUpdate.findMany.mockResolvedValue([update]);
     db.firmwareUpdate.updateMany.mockResolvedValue({ count: 1 });
-    const manifest = await service.next('d');
+    expect(await service.next('d', 'ota-dashboard-1-fixture')).toBeNull();
+    db.firmwareUpdate.findUnique.mockResolvedValue(update);
+    await expect(
+      service.download('d', update.id, 'ota-dashboard-1-fixture'),
+    ).rejects.toThrow();
+    const manifest = await service.next('d', 'ota-1-fixture');
     expect(JSON.stringify(manifest).length).toBeLessThan(2048);
     expect(manifest).toMatchObject({
       protocolVersion: 1,
@@ -111,7 +118,7 @@ describe('firmware OTA service', () => {
       data: { deliveredAt: expect.any(Date) },
     });
     update.deliveredAt = new Date();
-    expect(await service.next('d')).toEqual(manifest);
+    expect(await service.next('d', 'ota-1-fixture')).toEqual(manifest);
     expect(db.firmwareUpdate.updateMany).toHaveBeenCalledTimes(1);
   });
 
@@ -124,7 +131,9 @@ describe('firmware OTA service', () => {
       expiresAt: new Date(Date.now() + 60000),
       deliveredAt: null,
     });
-    await expect(service.download('d', 'update-1')).rejects.toThrow();
+    await expect(
+      service.download('d', 'update-1', 'ota-1-fixture'),
+    ).rejects.toThrow();
 
     db.firmwareUpdate.findUnique.mockResolvedValue({
       id: 'update-1',
@@ -134,7 +143,9 @@ describe('firmware OTA service', () => {
       expiresAt: new Date(Date.now() + 60000),
       deliveredAt: new Date(),
     });
-    await expect(service.download('d', 'update-1')).rejects.toThrow();
+    await expect(
+      service.download('d', 'update-1', 'ota-1-fixture'),
+    ).rejects.toThrow();
 
     db.firmwareUpdate.findUnique.mockResolvedValue({
       id: 'update-1',
@@ -144,7 +155,9 @@ describe('firmware OTA service', () => {
       expiresAt: new Date(0),
       deliveredAt: new Date(Date.now() - 300001),
     });
-    await expect(service.download('d', 'update-1')).rejects.toThrow();
+    await expect(
+      service.download('d', 'update-1', 'ota-1-fixture'),
+    ).rejects.toThrow();
   });
 
   it('checks exact on-disk size and returns stored hash and size in the manifest', async () => {
@@ -160,7 +173,7 @@ describe('firmware OTA service', () => {
     };
     db.firmwareUpdate.findMany.mockResolvedValue([update]);
     db.firmwareUpdate.updateMany.mockResolvedValue({ count: 1 });
-    expect(await service.next('d')).toMatchObject({
+    expect(await service.next('d', 'ota-1-fixture')).toMatchObject({
       sha256: release.sha256,
       sizeBytes: image.length,
     });
@@ -173,9 +186,9 @@ describe('firmware OTA service', () => {
       expiresAt: new Date(Date.now() + 60000),
       release,
     });
-    await expect(service.download('d', update.id)).rejects.toThrow(
-      'Firmware release size does not match',
-    );
+    await expect(
+      service.download('d', update.id, 'ota-1-fixture'),
+    ).rejects.toThrow('Firmware release size does not match');
   });
 
   it('stores the first report, accepts an identical retry, and rejects a conflict', async () => {
@@ -263,6 +276,60 @@ describe('firmware OTA service', () => {
       { deliveredAt: { not: null, gt: expect.any(Date) } },
     ]);
     expect(db.firmwareUpdate.create).toHaveBeenCalled();
+  });
+
+  it('approves dashboard OTA only for the matching USB family with both server ceilings zero', async () => {
+    const previousAdmin = process.env.DEVICE_MAX_PULSE_MS;
+    const previousCustomer = process.env.CUSTOMER_UNLOCK_PULSE_MS;
+    try {
+      const device = {
+        enabled: true,
+        lastSeen: new Date(),
+        outputState: 'INACTIVE',
+        actuationEnabled: true,
+        maxPulseMs: 5000,
+        firmwareVersion: 'ota-dashboard-1-000000000000',
+      };
+      db.lockerDevice.findUnique.mockResolvedValue(device);
+      db.firmwareRelease.findUnique.mockResolvedValue({
+        ...release,
+        version: 'ota-dashboard-3-111111111111',
+      });
+      db.firmwareUpdate.create.mockResolvedValue({ id: 'approved' });
+      const approve = () =>
+        service.requestUpdate(
+          'd',
+          { releaseId: release.id, reason: 'maintenance' },
+          'admin',
+        );
+      process.env.DEVICE_MAX_PULSE_MS = '5000';
+      process.env.CUSTOMER_UNLOCK_PULSE_MS = '0';
+      await expect(approve()).rejects.toThrow('disarmed maintenance');
+      process.env.DEVICE_MAX_PULSE_MS = '0';
+      process.env.CUSTOMER_UNLOCK_PULSE_MS = '200';
+      await expect(approve()).rejects.toThrow('disarmed maintenance');
+      process.env.CUSTOMER_UNLOCK_PULSE_MS = '0';
+      await expect(approve()).resolves.toEqual({ id: 'approved' });
+      db.firmwareRelease.findUnique.mockResolvedValue(release);
+      await expect(approve()).rejects.toThrow('family');
+      db.lockerDevice.findUnique.mockResolvedValue({
+        ...device,
+        firmwareVersion: 'ota-1-000000000000',
+        actuationEnabled: false,
+        maxPulseMs: 0,
+      });
+      db.firmwareRelease.findUnique.mockResolvedValue({
+        ...release,
+        version: 'ota-dashboard-3-111111111111',
+      });
+      await expect(approve()).rejects.toThrow('family');
+    } finally {
+      if (previousAdmin === undefined) delete process.env.DEVICE_MAX_PULSE_MS;
+      else process.env.DEVICE_MAX_PULSE_MS = previousAdmin;
+      if (previousCustomer === undefined)
+        delete process.env.CUSTOMER_UNLOCK_PULSE_MS;
+      else process.env.CUSTOMER_UNLOCK_PULSE_MS = previousCustomer;
+    }
   });
 
   it('requires a higher build than a known current version', async () => {

@@ -61,6 +61,8 @@ int main() {
   invalid.updateId = "bad-id";
   assert(validateManifest(invalid, context).reason == ManifestReason::BadUpdateId);
   invalid = manifest;
+  invalid.version = "ota-dashboard-4-0123456789ab";
+  assert(validateManifest(invalid, context).reason == ManifestReason::BadVersion);
   invalid.version = "";
   assert(validateManifest(invalid, context).reason == ManifestReason::BadVersion);
   invalid = manifest;

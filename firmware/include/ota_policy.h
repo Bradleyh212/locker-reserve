@@ -99,6 +99,10 @@ inline bool isLowercaseSha256(const char* value) {
   return true;
 }
 
+inline bool dashboardFamily(const char* version) {
+  return version && std::strncmp(version, "ota-dashboard-", 14) == 0;
+}
+
 inline ManifestValidation validateManifest(
     const FirmwareManifest& manifest, const OtaContext& context) {
   if (!context.timeSynced)
@@ -107,7 +111,8 @@ inline ManifestValidation validateManifest(
   if (manifest.protocolVersion != 1)
     return {false, ManifestReason::BadProtocol};
   if (!isUuid(manifest.updateId)) return {false, ManifestReason::BadUpdateId};
-  if (!manifest.version || manifest.version[0] == '\0')
+  if (!manifest.version || manifest.version[0] == '\0' ||
+      dashboardFamily(manifest.version) != dashboardFamily(FIRMWARE_VERSION))
     return {false, ManifestReason::BadVersion};
   if (manifest.buildNumber <= FIRMWARE_BUILD)
     return {false, ManifestReason::NotNewer};
