@@ -81,12 +81,16 @@ def profile_values(profile):
 
 
 def render(profile):
+    return render_profile(profile, ['#define ACTUATION_ENABLED false', '#define MAX_PULSE_MS 0'])
+
+
+def render_profile(profile, policy):
     values = profile_values(profile)
     lines = ['#pragma once', '// Generated cloud profile; private. Never commit or share.']
     lines += [f'#define {k} {json.dumps(v, ensure_ascii=True)}' for k, v in values.items()]
     namespace = 'cloud-' + hashlib.sha256(('https://' + HOST + '/' + values['DEVICE_ID']).encode()).hexdigest()[:9]
     lines += ['#define COMMAND_JOURNAL_NAMESPACE ' + json.dumps(namespace),
-              '#define ACTUATION_ENABLED false', '#define MAX_PULSE_MS 0',
+              *policy,
               '#define API_CA_PEM R"LR_CA(' + trust_bundle() + ')LR_CA"', '']
     return '\n'.join(lines)
 
@@ -163,6 +167,7 @@ def build(config, output, cli):
             private_write(firmware / 'include/config.local.h', config)
             with open(output / 'compile.log', 'x', opener=lambda p, f: os.open(p, f, 0o600)) as log:
                 result = subprocess.run([cli, 'compile', '--fqbn', 'esp32:esp32:esp32',
+                                         '--build-path', str(Path(tmp) / 'build'),
                                          '--output-dir', str(output), str(firmware / 'src')],
                                         stdout=log, stderr=subprocess.STDOUT, timeout=600)
             if result.returncode:

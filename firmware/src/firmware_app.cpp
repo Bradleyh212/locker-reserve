@@ -23,6 +23,12 @@
 #include "../include/config.example.h"
 #endif
 
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+#include "../include/bench_pulse.h"
+#include "../include/bench_gpio_output.h"
+#include <driver/gpio.h>
+static_assert(!OTA_ENABLED, "USB bench and OTA profiles are mutually exclusive");
+#endif
 #include "../include/version.h"
 #include "../include/ota_update.h"
 #if OTA_ENABLED
@@ -54,14 +60,17 @@ static_assert(
   "Set a validated maximum before enabling"
 );
 
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+locker::bench::GpioOutput output;
+#else
 class GpioOutput : public locker::LockOutput {
 public:
   void setActive(bool active) override {
     digitalWrite(OUTPUT_PIN, active ? HIGH : LOW);
   }
 };
-
 GpioOutput output;
+#endif
 locker::Locker* actuator = nullptr;
 
 Preferences prefs;
@@ -331,6 +340,10 @@ void heartbeat(const locker::DoorSensor& snapshot) {
     "firmwareVersion",
     #if OTA_ENABLED
     FIRMWARE_VERSION
+#elif STAGING_USB_ACTUATION_TEST
+    "locker-staging-usb-test-2"
+#elif SUPERVISED_USB_BENCH
+    "locker-usb-bench-1"
 #else
     "locker-firmware-0.2"
 #endif
@@ -415,6 +428,37 @@ void report() {
 // --------------------------------------------------
 // Command polling
 // --------------------------------------------------
+
+#if SUPERVISED_USB_BENCH
+locker::bench::Permit benchPermit;
+void readBenchPermit() {
+  static char line[16];
+  static size_t used = 0;
+  static bool invalid = false;
+  for (int n = 0; n < 32 && Serial.available(); ++n) {
+    const int ch = Serial.read();
+    if (ch == '\n') {
+      line[used] = 0;
+      timeval utc{};
+      gettimeofday(&utc, nullptr);
+      benchPermit.clear();
+      if (!invalid && strcmp(line, "ARM ONE") == 0 && ACTUATION_ENABLED &&
+          WiFi.status() == WL_CONNECTED && storageReady && !pendingReport && !reportBlocked &&
+          utc.tv_sec >= 1767225600 && doorAllowsPulse()) {
+        benchPermit.arm(esp_timer_get_time() / 1000, utc.tv_sec * 1000LL + utc.tv_usec / 1000);
+        Serial.printf("Bench armed for ONE new %d ms command; expires in 30 s\n", MAX_PULSE_MS);
+      } else {
+        Serial.println("Bench disarmed");
+      }
+      used = 0;
+      invalid = false;
+    } else if (ch != '\r') {
+      if (ch >= 32 && ch <= 126 && used < sizeof(line) - 1) line[used++] = ch;
+      else invalid = true;
+    }
+  }
+}
+#endif
 
 void poll() {
   String response;
@@ -544,11 +588,29 @@ void poll() {
     return;
   }
 
+#if SUPERVISED_USB_BENCH
+  if (!benchPermit.consume(esp_timer_get_time() / 1000, issued, pulse, MAX_PULSE_MS)) {
+    outcome = "REJECTED";
+    outcomeReason = "BENCH_NOT_ARMED";
+    if (!saveJournal()) storageReady = false;
+    return;
+  }
+#endif
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+  if (!output.prepare()) {
+    output.setActive(false);
+    outcome = "REJECTED";
+    outcomeReason = "PULSE_DRIVER_UNAVAILABLE";
+    if (!saveJournal()) storageReady = false;
+    return;
+  }
+#endif
   // Require a fresh stable CLOSED, independent of the historical display state.
   if (WiFi.status() != WL_CONNECTED ||
       expires <= (int64_t)time(nullptr) * 1000 + 1000 || !doorAllowsPulse()) {
     outcome = "REJECTED";
     outcomeReason = "DOOR_NOT_CLOSED_OR_EXPIRED_OR_OFFLINE";
+    output.setActive(false);
     if (!saveJournal()) storageReady = false;
     return;
   }
@@ -568,6 +630,10 @@ void poll() {
 
     outcomeReason =
       "ACTUATOR_REJECTED";
+    if (r == locker::PulseResult::DriverError) {
+      outcome = "UNKNOWN";
+      outcomeReason = "DRIVER_START_UNCERTAIN";
+    }
 
     if (!saveJournal()) {
       storageReady = false;
@@ -587,6 +653,9 @@ void poll() {
 // --------------------------------------------------
 
 void begin() {
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+  gpio_set_level(GPIO_NUM_26, 0);
+#endif
   digitalWrite(OUTPUT_PIN, LOW);
   pinMode(OUTPUT_PIN, OUTPUT);
 
@@ -936,7 +1005,16 @@ void run() {
 
 
   const bool connectionLost = wasActive && WiFi.status() != WL_CONNECTED;
-  if (connectionLost) actuator->stop();
+  bool reedInterrupted = false;
+#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST
+  const bool safeContact = doorAllowsPulse();
+  reedInterrupted = wasActive && !safeContact;
+#endif
+#if SUPERVISED_USB_BENCH
+  if (WiFi.status() != WL_CONNECTED || !safeContact) benchPermit.clear();
+  if (!wasActive) readBenchPermit();
+#endif
+  if (connectionLost || reedInterrupted) actuator->stop();
   actuator->tick(millis());
 
 
@@ -951,10 +1029,11 @@ void run() {
     ) {
 
       outcome =
-        connectionLost ? "FAILED" : "OUTPUT_PULSE_COMPLETED";
+        (connectionLost || reedInterrupted) ? "FAILED" : "OUTPUT_PULSE_COMPLETED";
 
       outcomeReason =
-        connectionLost ? "WIFI_LOST_DURING_PULSE" : "LOCAL_DEADLINE_REACHED";
+        connectionLost ? "WIFI_LOST_DURING_PULSE" :
+        reedInterrupted ? "REED_INTERLOCK_DURING_PULSE" : "LOCAL_DEADLINE_REACHED";
 
 
       if (
