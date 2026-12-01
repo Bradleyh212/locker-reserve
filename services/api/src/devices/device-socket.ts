@@ -1,5 +1,6 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { IncomingMessage, Server } from 'node:http';
+import { TLSSocket } from 'node:tls';
 import { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { DevicesService } from './devices.service';
@@ -24,7 +25,10 @@ export class DeviceSocket implements OnModuleDestroy {
   }
   private upgrade = async (req: IncomingMessage, stream: Duplex, head: Buffer) => {
     stream.on('error', () => stream.destroy());
-    if (req.url !== '/v1/device/live' || req.headers.origin || this.pending >= 32 || this.sessions.size >= 1024) {
+    const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '');
+    const secure = req.socket instanceof TLSSocket && req.socket.encrypted ||
+      !!peer && peer === process.env.TRUSTED_PROXY_IP && req.headers['x-forwarded-proto'] === 'https';
+    if (!secure || req.url !== '/v1/device/live' || req.headers.origin || this.pending >= 32 || this.sessions.size >= 1024) {
       stream.destroy();
       return;
     }

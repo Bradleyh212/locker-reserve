@@ -1,4 +1,8 @@
-import { createServer } from 'node:http';
+import { createServer } from 'node:https';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
@@ -14,13 +18,19 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
     if (!['Bearer a', 'Bearer b'].includes(h)) throw Error();
     return { id: h.slice(-1), tokenHash: 'fixture' };
   }, observeDoor } as any, feed);
-  const server = createServer();
+  const dir = mkdtempSync(join(tmpdir(), 'locker-wss-test-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-keyout', join(dir,'key'), '-out', join(dir,'cert')], { stdio: 'ignore' });
+  const ca = readFileSync(join(dir,'cert'));
+  const server = createServer({ cert: ca, key: readFileSync(join(dir,'key')) });
   gateway.attach(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const url = 'ws://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1/device/live';
-  const open = (id: string) => new WebSocket(url, { headers: { Authorization: 'Bearer ' + id } });
+  const url = 'wss://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1/device/live';
+  const open = (id: string) => new WebSocket(url, { ca, headers: { Authorization: 'Bearer ' + id } });
   try {
+    await once(new WebSocket(url), 'error'); // Untrusted certificate
     await once(open('invalid'), 'error');
     const a = open('a'), b = open('b');
     await Promise.all([once(a, 'message'), once(b, 'message')]);
@@ -38,6 +48,7 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
     expect(observeDoor).toHaveBeenCalledWith('a', 'fixture', { state: 'OPEN' });
     expect(other).not.toHaveBeenCalled();
   } finally {
+    rmSync(dir,{ recursive: true });
     gateway.onModuleDestroy();
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (old === undefined) delete process.env.DEVICE_WSS_ENABLED;
