@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthModule } from '../auth/auth.module';
 import { ScheduleModule, SchedulerRegistry } from '@nestjs/schedule';
+import { DevicesService } from './devices.service';
 import { DeviceReliabilityService } from './device-reliability.service';
 import { DevicesModule } from './devices.module';
 import { createHash, randomBytes, randomUUID } from 'crypto';
@@ -77,6 +78,29 @@ suite('device HTTP + PostgreSQL integration', () => {
     if (app) await app.close();
     if (priorLimit === undefined) delete process.env.DEVICE_MAX_PULSE_MS;
     else process.env.DEVICE_MAX_PULSE_MS = priorLimit;
+  });
+  it('orders socket reed observations without renewing heartbeat freshness or capability', async () => {
+    const service = app.get(DevicesService);
+    const seen = new Date(Date.now() - 8000);
+    const at = Date.now() - 2000;
+    const boot = '9'.repeat(32);
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    await db.lockerDevice.update({ where:{id:deviceId}, data:{lastSeen:seen, doorObservedAt:seen} });
+    await db.deviceHealth.upsert({ where:{deviceId}, create:{deviceId,bootId:boot}, update:{bootId:boot} });
+    try {
+      expect(await service.observeDoor(deviceId, tokenHash, {boot, at, state:'OPEN'})).toBe(true);
+      for (const data of [{boot,at,state:'CLOSED'},{boot,at:at-1,state:'CLOSED'},
+        {boot:'8'.repeat(32),at:at+1,state:'CLOSED'},{boot,at:at+30000,state:'CLOSED'}])
+        expect(await service.observeDoor(deviceId, tokenHash, data)).toBe(false);
+      expect(await service.observeDoor(deviceId, 'revoked', {boot,at:at+1,state:'CLOSED'})).toBe(false);
+      const row=await db.lockerDevice.findUniqueOrThrow({where:{id:deviceId}});
+      expect(row.doorState).toBe('OPEN');
+      expect(row.lastSeen).toEqual(seen);
+      expect(row.actuationEnabled).toBe(false);
+    } finally {
+      await db.deviceHealth.delete({where:{deviceId}});
+      await db.lockerDevice.update({where:{id:deviceId},data:{lastSeen:null,doorObservedAt:null,doorState:'UNKNOWN'}});
+    }
   });
   it('requires approval and authenticated delivery, progress and confirmed boot for one device', async () => {
     const http = request(app.getHttpServer());

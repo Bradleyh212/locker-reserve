@@ -15,6 +15,7 @@
 #include "../include/locker.h"
 #include "../include/device_protocol.h"
 #include "../include/door_heartbeat.h"
+#include "../include/live_poll.h"
 #include "../include/firmware_app.h"
 
 #if __has_include("../include/config.local.h")
@@ -1144,13 +1145,13 @@ void run() {
   // COMMAND POLLING
   // --------------------------------------------------
 
-  uint32_t pollInterval = 2000;
+  bool liveConnected = false;
   bool hinted = false;
 #if DEVICE_WSS_ENABLED
-  if (locker::live::connected.load() && !pendingReport) pollInterval = 10000;
+  liveConnected = locker::live::connected.load();
   hinted = locker::live::wake.exchange(false);
 #endif
-  if (hinted || millis() - lastPoll >= pollInterval) {
+  if (locker::live::pollDue(millis() - lastPoll, liveConnected, pendingReport, hinted)) {
 
     lastPoll =
       millis();
