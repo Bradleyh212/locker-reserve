@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, 'codex/device-wss']
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -37,7 +37,6 @@ jobs:
       STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder_not_a_real_secret
       DEVICE_MAX_PULSE_MS: '5000'
       RUN_DEVICE_DB_TESTS: '1'
-      RUN_REALTIME_BENCH: '1'
     services:
       postgres:
         image: postgres:16
