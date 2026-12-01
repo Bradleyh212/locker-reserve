@@ -4,12 +4,13 @@ import { type Device } from "./device-model";
 import type { Feedback } from "./DeviceDrawer";
 import type { ClockSample } from "./Cooldown";
 
-export function useDeviceManagement() {
+export function useDeviceManagement(onInventory?: () => void) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [connectionError, setConnectionError] = useState("");
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [clock, setClock] = useState<ClockSample | null>(null);
   const [busy, setBusy] = useState(false);
+  const [live, setLive] = useState(false);
   const pending = useRef(false);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -48,15 +49,56 @@ export function useDeviceManagement() {
   useEffect(() => {
     mounted.current = true;
     const initial = setTimeout(() => void refresh(), 0);
-    const t = setInterval(() => void refresh(), 3000);
+    let connected = false;
+    let dirtyDevices = false;
+    let dirtyInventory = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      timer = undefined;
+      if (dirtyInventory) { dirtyInventory = false; onInventory?.(); }
+      if (dirtyDevices && !request.current) { dirtyDevices = false; void refresh(); }
+      if (dirtyDevices) timer = setTimeout(flush, 120);
+    };
+    const schedule = (devices: boolean, inventory: boolean) => {
+      dirtyDevices ||= devices;
+      dirtyInventory ||= inventory;
+      timer ??= setTimeout(flush, 100);
+    };
+    let source: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      if (typeof EventSource === "undefined" || !mounted.current) return;
+      const stream = new EventSource(apiUrl("/v1/admin/events"), { withCredentials: true });
+      source = stream;
+      stream.onmessage = event => {
+        connected = true;
+        setLive(true);
+        if (event.data === "snapshot" || event.data === "inventory") schedule(true, true);
+        else if (event.data === "devices") schedule(true, false);
+      };
+      stream.onerror = () => {
+        connected = false;
+        setLive(false);
+        if (stream.readyState === EventSource.CLOSED && mounted.current)
+          retry = setTimeout(connect, 30000);
+      };
+    };
+    connect();
+    let ticks = 0;
+    const t = setInterval(() => {
+      ticks++;
+      if (!connected || ticks % 10 === 0) schedule(true, ticks % 10 === 0);
+    }, 3000);
     return () => {
       mounted.current = false;
+      clearTimeout(retry);
+      source?.close();
       clearTimeout(initial);
+      clearTimeout(timer);
       clearInterval(t);
       request.current?.abort();
-      request.current = null;
     };
-  }, [refresh]);
+  }, [refresh, onInventory]);
 
   async function pulse(d: Device, form: HTMLFormElement) {
     if (
@@ -134,5 +176,5 @@ export function useDeviceManagement() {
     }
   }
 
-  return { devices, clock, connectionError, busy, feedback, pulse, refresh };
+  return { devices, live, clock, connectionError, busy, feedback, pulse, refresh };
 }

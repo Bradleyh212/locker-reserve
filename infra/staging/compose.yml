@@ -52,6 +52,7 @@ services:
     build: { context: ../../services/api, target: runner }
     environment:
       STAGING_CONFIG_FILE: /run/secrets/api_config
+      ADMIN_SSE_ENABLED: "${ADMIN_SSE_ENABLED:-false}"
       DEVICE_WSS_ENABLED: "${DEVICE_WSS_ENABLED:-false}"
       OTA_ENABLED: ${OTA_ENABLED:-false}
       FIRMWARE_RELEASE_DIR: /firmware

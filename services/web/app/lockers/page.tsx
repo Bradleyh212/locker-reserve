@@ -27,7 +27,6 @@ export default function LockersPage() {
   );
 }
 function Inventory() {
-  const hardware = useDeviceManagement();
   const [lockers, setLockers] = useState<Locker[] | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -62,6 +61,7 @@ function Inventory() {
         setError(e instanceof Error ? e.message : "Unable to load inventory");
     }
   }, []);
+  const hardware = useDeviceManagement(load);
   useEffect(() => {
     const initial = setTimeout(() => {
       try {
@@ -134,7 +134,7 @@ function Inventory() {
     <main className="page">
       <header className="page-header">
         <div>
-          <p className="eyebrow">Inventory &amp; hardware</p>
+          <p className="eyebrow">Inventory &amp; hardware · {hardware.live ? "Live updates" : "Periodic updates"}</p>
           <h1 id="lockers-title" tabIndex={-1} className="page-title">
             Lockers
           </h1>

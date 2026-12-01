@@ -116,3 +116,5 @@ API through the normal approval process. An already running API retains its
 current setting until recreated. No database migration or firmware update is required.
 
 See [device real-time rollout and recovery](embedded/realtime-device.md) for the optional WSS pilot.
+
+The optional [admin live update runbook](admin-live-updates.md) covers the second migration, SSE verification and rollback.

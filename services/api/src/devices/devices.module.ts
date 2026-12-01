@@ -1,3 +1,4 @@
+import { AdminEventsController } from './admin-events.controller';
 import { CommitFeed } from './commit-feed';
 import { DeviceSocket } from './device-socket';
 import { DeviceReliabilityService } from './device-reliability.service';
@@ -15,6 +16,7 @@ import { FirmwareService } from './firmware.service';
   imports: [PrismaModule],
   exports: [DevicesService],
   controllers: [
+    AdminEventsController,
     AdminDevicesController,
     DeviceController,
     AdminFirmwareReleasesController,
