@@ -52,6 +52,7 @@ services:
     build: { context: ../../services/api, target: runner }
     environment:
       STAGING_CONFIG_FILE: /run/secrets/api_config
+      DEVICE_WSS_ENABLED: "${DEVICE_WSS_ENABLED:-false}"
       OTA_ENABLED: ${OTA_ENABLED:-false}
       FIRMWARE_RELEASE_DIR: /firmware
       NODE_ENV: production

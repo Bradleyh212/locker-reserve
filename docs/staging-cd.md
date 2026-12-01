@@ -114,3 +114,5 @@ staging Compose environment. The supported values are 5000 and 30000. For
 this release install the reviewed controller revision and deploy the updated
 API through the normal approval process. An already running API retains its
 current setting until recreated. No database migration or firmware update is required.
+
+See [device real-time rollout and recovery](embedded/realtime-device.md) for the optional WSS pilot.

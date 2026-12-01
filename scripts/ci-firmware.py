@@ -26,6 +26,8 @@ def main():
         for folder in ('include', 'device-check'):
             shutil.copyfile(firmware / folder / 'config.example.h',
                             firmware / folder / 'config.local.h')
+        with (firmware / 'include/config.local.h').open('a') as config:
+            config.write('\n#define DEVICE_WSS_ENABLED 1\n')
         for sketch in ('src', 'device-check', 'usb-check', 'reed-check'):
             print(f'Compiling {sketch} with example configuration', flush=True)
             subprocess.run(cli + ['compile', '--fqbn', 'esp32:esp32:esp32',

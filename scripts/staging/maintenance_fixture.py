@@ -33,6 +33,10 @@ def exercise_proxy(temp, env, status):
             assert https('/v1/device/firmware/next') == '401'
             assert https('/v1/admin/firmware-releases') == '403'
             assert status('staging.localhost', '/book') == 403
+            maintenance.proxy('proxy-wss-apply')
+            assert https('/v1/device/live') == '404'  # Plain GET is never a device session
+            maintenance.proxy('proxy-wss-recover')
+            assert https('/v1/device/live') == '403'
             maintenance.proxy('proxy-recover')
             assert https('/v1/device/firmware/next') == '403'
             assert maintenance.proxy_config()[1] == original

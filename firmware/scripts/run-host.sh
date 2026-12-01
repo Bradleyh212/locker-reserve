@@ -34,3 +34,7 @@ compiler=${CXX:-c++}
   -I"$firmware_dir/sim" "$firmware_dir/src/locker.cpp" "$firmware_dir/test/bench_pulse_test.cpp" \
   -o "$firmware_dir/build/bench-pulse-tests"
 "$firmware_dir/build/bench-pulse-tests"
+
+"$compiler" -std=c++17 -Wall -Wextra -Werror -pedantic -I"$firmware_dir/include" \
+  "$firmware_dir/test/live_poll_test.cpp" -o "$firmware_dir/build/live-poll-tests"
+"$firmware_dir/build/live-poll-tests"
