@@ -1,3 +1,5 @@
+import { CommitFeed } from './commit-feed';
+import { DeviceSocket } from './device-socket';
 import { DeviceReliabilityService } from './device-reliability.service';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -19,6 +21,6 @@ import { FirmwareService } from './firmware.service';
     AdminFirmwareUpdatesController,
     DeviceFirmwareController,
   ],
-  providers: [DevicesService, DeviceReliabilityService, FirmwareService],
+  providers: [CommitFeed, DeviceSocket, DevicesService, DeviceReliabilityService, FirmwareService],
 })
 export class DevicesModule {}

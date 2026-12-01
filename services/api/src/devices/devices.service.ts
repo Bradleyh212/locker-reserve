@@ -146,6 +146,25 @@ export class DevicesService {
     });
   }
 
+  // A reed report cannot refresh presence, change capability or acknowledge a command.
+  async observeDoor(id: string, tokenHash: string, data: any) {
+    if (!data || !['OPEN', 'CLOSED'].includes(data.state) ||
+        typeof data.boot !== 'string' || !/^[a-f0-9]{32}$/.test(data.boot) ||
+        !Number.isSafeInteger(data.at)) throw new BadRequestException();
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
+      const now = Date.now();
+      if (data.at > now + 2000 || data.at <= now - freshnessMs()) return false;
+      const stamp = new Date(data.at);
+      const updated = await tx.lockerDevice.updateMany({
+        where: { id, enabled: true, tokenHash, health: { bootId: data.boot, offline: false },
+          OR: [{ doorObservedAt: null }, { doorObservedAt: { lt: stamp } }] },
+        data: { doorObservedAt: stamp, doorState: data.state },
+      });
+      return updated.count === 1;
+    });
+  }
+
   async heartbeat(id: string, b: any) {
     if (
       !b ||

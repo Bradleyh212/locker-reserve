@@ -43,7 +43,7 @@ PROXY_IP=172.30.91.2
     import maintenance
     legacy = temporary/'legacy-Caddyfile'
     reviewed = (root/'infra/staging/Caddyfile').read_text()
-    legacy.write_text(reviewed.replace(maintenance.OTA_PATHS, ''))
+    legacy.write_text(reviewed.replace(maintenance.OTA_PATHS, '').replace('/v1/device/live ', ''))
     def write_override(allow):
         override.write_text(f'''services:
   caddy:

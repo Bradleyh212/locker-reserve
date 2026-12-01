@@ -38,10 +38,12 @@ def main():
     parser.add_argument('--max-pulse-ms', type=int, default=DEFAULT_MAX_PULSE_MS)
     parser.add_argument('--acknowledge-unverified-ratings', action='store_true',
                         help='Acknowledge that five-second hardware operation is unverified; build only.')
+    parser.add_argument('--wss', action='store_true', help='Include the optional authenticated device socket')
     args = parser.parse_args()
     os.umask(0o077)
     header = render(args.profile, args.enable_actuation, args.max_pulse_ms,
                     args.acknowledge_unverified_ratings)
+    if args.wss: header += "\n#define DEVICE_WSS_ENABLED 1\n"
     cloud.build(header, args.output.resolve(), 'arduino-cli')
 
 

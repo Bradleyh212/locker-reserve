@@ -50,6 +50,10 @@ static_assert(sizeof(COMMAND_JOURNAL_NAMESPACE) > 1 && sizeof(COMMAND_JOURNAL_NA
               "ESP32 NVS namespace must contain 1 to 15 characters");
 #endif
 
+#if DEVICE_WSS_ENABLED
+#include "../include/device_live.h"
+#endif
+
 namespace locker::firmware {
 constexpr int OUTPUT_PIN = 26;
 constexpr int DOOR_PIN = 27;
@@ -181,6 +185,9 @@ void sampleDoorTask(void*) {
     sensor.sample(digitalRead(DOOR_PIN) == LOW, millis());
     const auto current = sensor;
     portEXIT_CRITICAL(&sensorMux);
+#if DEVICE_WSS_ENABLED
+    if (current.sequence() != previous) locker::live::changed(current);
+#endif
     if (reedTransitions && current.sequence() != previous)
       xQueueSend(reedTransitions, &current, 0);
     vTaskDelay(pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1);
@@ -819,6 +826,9 @@ void begin() {
   // Reed sensor initial state
 
   reedTransitions = xQueueCreate(16, sizeof(locker::DoorSensor));
+#if DEVICE_WSS_ENABLED
+  locker::live::start(doorSnapshot, bootId);
+#endif
   if (xTaskCreate(sampleDoorTask, "reed", 2048, nullptr, 2, nullptr) != pdPASS) {
     Serial.println("Reed sampler unavailable; contact UNKNOWN and output inhibited");
   }
@@ -1134,11 +1144,13 @@ void run() {
   // COMMAND POLLING
   // --------------------------------------------------
 
-  if (
-    millis() -
-      lastPoll >=
-      2000
-  ) {
+  uint32_t pollInterval = 2000;
+  bool hinted = false;
+#if DEVICE_WSS_ENABLED
+  if (locker::live::connected.load() && !pendingReport) pollInterval = 10000;
+  hinted = locker::live::wake.exchange(false);
+#endif
+  if (hinted || millis() - lastPoll >= pollInterval) {
 
     lastPoll =
       millis();

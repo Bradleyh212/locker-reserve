@@ -1,3 +1,4 @@
+import { DeviceSocket } from './devices/device-socket';
 import { readFileSync } from 'fs';
 import { createServer } from 'https';
 import 'dotenv/config';
@@ -26,15 +27,18 @@ async function bootstrap() {
     exposedHeaders: ['Date'], // Let browsers display cooldowns against the API clock.
   });
 
+  app.get(DeviceSocket).attach(app.getHttpServer());
   await app.listen(process.env.PORT ?? 3001);
   if (process.env.DEVICE_TLS_KEY && process.env.DEVICE_TLS_CERT) {
-    createServer(
+    const secure = createServer(
       {
         key: readFileSync(process.env.DEVICE_TLS_KEY),
         cert: readFileSync(process.env.DEVICE_TLS_CERT),
       },
       app.getHttpAdapter().getInstance(),
-    ).listen(Number(process.env.DEVICE_TLS_PORT ?? 3443));
+    );
+    app.get(DeviceSocket).attach(secure);
+    secure.listen(Number(process.env.DEVICE_TLS_PORT ?? 3443));
   }
 }
 

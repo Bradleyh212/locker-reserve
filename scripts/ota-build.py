@@ -70,11 +70,13 @@ def main():
     p.add_argument('--output', required=True, type=Path)
     p.add_argument('--usb-profile', type=Path, help='Private USB bootstrap only')
     p.add_argument('--dashboard', action='store_true', help='Build the separate dashboard-capable OTA family')
+    p.add_argument('--wss', action='store_true', help='Include the optional authenticated device socket')
     args = p.parse_args()
     if not 1 <= args.build < 2**31 or (args.usb_profile and args.build != 1):
         p.error('Use build 1 for USB and an increasing positive integer for OTA')
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     config = header(args.build, sha, args.usb_profile, args.dashboard)
+    if args.wss: config += "\n#define DEVICE_WSS_ENABLED 1\n"
     if args.usb_profile:
         cloud.build(config, args.output, 'arduino-cli')
         validate(args.output)

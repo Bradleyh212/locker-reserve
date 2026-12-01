@@ -91,14 +91,21 @@ def validate_proxy(cid, file):
 
 
 def proxy(operation):
-    backup = cd.STATE / 'ota-proxy-before.Caddyfile'
-    candidate = cd.STATE / 'ota-proxy-reviewed.Caddyfile'
+    live_route = operation.startswith('proxy-wss-')
+    prefix = 'wss' if live_route else 'ota'
+    backup = cd.STATE / f'{prefix}-proxy-before.Caddyfile'
+    candidate = cd.STATE / f'{prefix}-proxy-reviewed.Caddyfile'
     reviewed = (cd.ROOT / 'infra/staging/Caddyfile').read_bytes()
     cd.require(reviewed.count(OTA_PATHS.encode()) == 1, 'Review firmware matcher')
-    previous = reviewed.replace(OTA_PATHS.encode(), b'')
-    if operation == 'proxy-recover':
+    cd.require(reviewed.count(b'/v1/device/live ') == 1, 'Review socket matcher')
+    if live_route:
+        previous = reviewed.replace(b'/v1/device/live ', b'')
+    else:
+        reviewed = reviewed.replace(b'/v1/device/live ', b'')
+        previous = reviewed.replace(OTA_PATHS.encode(), b'')
+    if operation.endswith('-recover'):
         cd.require(backup.read_bytes() == previous, 'Recovery source differs from reviewed baseline')
-        proxy_switch(backup, False)
+        proxy_switch(backup, live_route)
         return
     cid, live = proxy_config()
     cd.require(live == previous, 'Live file differs from reviewed pre-OTA policy')
@@ -114,13 +121,13 @@ def proxy(operation):
     try:
         proxy_switch(candidate, True)
     except Exception:
-        proxy_switch(backup, False)
+        proxy_switch(backup, live_route)
         raise
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=('open', 'close', 'proxy-apply', 'proxy-recover',
+    parser.add_argument('operation', choices=('open', 'close', 'proxy-apply', 'proxy-recover', 'proxy-wss-apply', 'proxy-wss-recover',
                                               'backup', 'restore-check'))
     parser.add_argument('bundle', nargs='?', type=Path)
     args = parser.parse_args()
