@@ -140,7 +140,7 @@ export class DevicesService {
           ...c,
           status:
             c.result ??
-            (c.expiresAt.getTime() <= now ? 'EXPIRED_UNKNOWN' : 'PENDING'),
+            (c.expiresAt.getTime() <= now ? 'EXPIRED_UNKNOWN' : c.deliveredAt ? 'DELIVERED' : 'PENDING'),
         })),
       };
     });

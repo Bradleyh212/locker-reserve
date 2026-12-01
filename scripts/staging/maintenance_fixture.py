@@ -1,6 +1,7 @@
 """Checks performed only on the test-local.py disposable project."""
 import hashlib
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 import cd
@@ -35,6 +36,17 @@ def exercise_proxy(temp, env, status):
             assert status('staging.localhost', '/book') == 403
             maintenance.proxy('proxy-wss-apply')
             assert https('/v1/device/live') == '404'  # Plain GET is never a device session
+            policy = Path(env['STAGING_ENV_FILE'])
+            prior = policy.read_text()
+            try:
+                lines = [line for line in prior.splitlines() if not line.startswith('STAGING_CADDYFILE=')]
+                lines.append(f'STAGING_CADDYFILE={state}/wss-proxy-reviewed.Caddyfile')
+                policy.write_text('\n'.join(lines) + '\n')
+                cd.compose('up', '-d', '--no-deps', '--force-recreate', '--wait', 'caddy')
+                assert https('/v1/device/live') == '404'
+                assert maintenance.proxy_config()[1] == (state/'wss-proxy-reviewed.Caddyfile').read_bytes()
+            finally:
+                policy.write_text(prior)
             maintenance.proxy('proxy-wss-recover')
             assert https('/v1/device/live') == '403'
             maintenance.proxy('proxy-recover')
@@ -58,6 +70,17 @@ def exercise(temp, env, release):
             assert (state/'ota-window.json').exists() == (value == 'true')
             assert cd.read('release.json') == journal and cd.read('images.json') == {'fixture': 'unchanged'}
         print('PASS same-image enable and disable with OTA interlock and customer ceiling zero and intact journal', flush=True)
+
+        policy = Path(env['STAGING_ENV_FILE'])
+        prior = policy.read_text()
+        try:
+            for wss, sse in [('true', 'true'), ('false', 'true'), ('true', 'false')]:
+                policy.write_text(prior + f'DEVICE_WSS_ENABLED={wss}\nADMIN_SSE_ENABLED={sse}\n')
+                maintenance.apply_realtime(refs)
+                assert cd.read('release.json') == journal
+        finally:
+            policy.write_text(prior)
+            maintenance.apply_realtime(refs)
 
         data = 'immutable simulated application'
         checksum = hashlib.sha256(data.encode()).hexdigest()

@@ -845,3 +845,49 @@ test("keeps historical outcome, operator acknowledgement and current readiness d
   ).toBeVisible();
   expect(state.posts).toEqual([]);
 });
+
+test('live invalidations coalesce and a reconnect repairs missed state without a command', async ({ page }) => {
+  await page.addInitScript(() => {
+    class FixtureSource {
+      onmessage?: (event: MessageEvent) => void;
+      onerror?: () => void;
+      receive = (e: Event) => this.onmessage?.(new MessageEvent('message', { data: (e as CustomEvent).detail }));
+      lost = () => this.onerror?.();
+      constructor() {
+        window.addEventListener('fixture-live', this.receive);
+        window.addEventListener('fixture-offline', this.lost);
+      }
+      close() {
+        window.removeEventListener('fixture-live', this.receive);
+        window.removeEventListener('fixture-offline', this.lost);
+      }
+    }
+    Object.defineProperty(window, 'EventSource', { value: FixtureSource });
+  });
+  const state = await setup(page);
+  await page.goto('/lockers');
+  await expect(card(page).getByText('Closed', {exact:true})).toBeVisible();
+  const reads = state.reads;
+  state.devices[0].doorState = 'OPEN';
+  const renderMs = await card(page).evaluate(element => new Promise<number>((resolve, reject) => {
+    const start = performance.now();
+    const observer = new MutationObserver(() => {
+      if (!element.textContent?.includes("Open")) return;
+      observer.disconnect();
+      clearTimeout(timeout);
+      resolve(performance.now() - start);
+    });
+    const timeout = setTimeout(() => { observer.disconnect(); reject(Error("Missing door update")); }, 5000);
+    observer.observe(element, {childList:true, subtree:true, characterData:true});
+    for (let i=0;i<4;i++) window.dispatchEvent(new CustomEvent('fixture-live',{detail:'devices'}));
+  }));
+  if (process.env.RUN_REALTIME_BENCH === "1") console.log("Browser fixture SSE receipt to rendered door (ms)", renderMs);
+  await expect(card(page).getByText('Open', {exact:true})).toBeVisible();
+  expect(state.reads).toBe(reads + 1);
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-offline')));
+  await expect(page.getByText(/Periodic updates/)).toBeVisible();
+  state.devices[0].doorState = 'CLOSED';
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'snapshot'})));
+  await expect(card(page).getByText('Closed', {exact:true})).toBeVisible();
+  expect(state.posts).toEqual([]);
+});

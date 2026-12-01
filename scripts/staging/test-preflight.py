@@ -30,6 +30,30 @@ class ConfigBoundary(unittest.TestCase):
         self.assertTrue(p.verify(self.c))
         env['ADMIN_UNLOCK_COOLDOWN_MS'] = '0'
         with self.assertRaises(AssertionError): p.verify(self.c)
+    def test_persistent_transports_override_shell_and_survive_release_change(self):
+        import json, subprocess
+        from itertools import product
+        self.assertEqual(self.c['services']['api']['environment']['DEVICE_WSS_ENABLED'], 'false')
+        base = Path(self.env['STAGING_ENV_FILE'])
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory) / 'compose.env'
+            proxy = Path(directory) / 'reviewed.Caddyfile'
+            for wss, sse in product(('true', 'false'), repeat=2):
+                policy.write_text(base.read_text() + f'DEVICE_WSS_ENABLED={wss}\nADMIN_SSE_ENABLED={sse}\nSTAGING_CADDYFILE={proxy}\n')
+                for release in ('first', 'next'):
+                    env = {**self.env, 'STAGING_ENV_FILE': str(policy), 'RELEASE_ID': release,
+                           'DEVICE_WSS_ENABLED': 'stale', 'ADMIN_SSE_ENABLED': 'stale', 'STAGING_CADDYFILE': '/wrong'}
+                    cfg = json.loads(subprocess.check_output(['sh', str(Path(__file__).with_name('compose.sh')),
+                                     '--profile', 'tools', 'config', '--format', 'json'], env=env))
+                    self.assertTrue(p.verify(cfg))
+                    api, caddy = (cfg['services'][k] for k in ('api', 'caddy'))
+                    self.assertEqual([api['environment'][k] for k in ('DEVICE_WSS_ENABLED', 'ADMIN_SSE_ENABLED')], [wss, sse])
+                    self.assertEqual(api['restart'], 'unless-stopped')
+                    self.assertEqual(caddy['restart'], 'unless-stopped')
+                    bind = next(v for v in caddy['volumes'] if v['target'] == '/etc/caddy/Caddyfile')
+                    self.assertEqual(Path(bind['source']).resolve(), proxy.resolve())
+                    self.assertTrue(bind['read_only'])
+
     def test_no_public_database(self):
         self.c['services']['db']['ports'] = [{'published':'5432','target':5432}]
         with self.assertRaises(AssertionError): p.verify(self.c)

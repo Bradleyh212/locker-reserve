@@ -115,4 +115,35 @@ this release install the reviewed controller revision and deploy the updated
 API through the normal approval process. An already running API retains its
 current setting until recreated. No database migration or firmware update is required.
 
-See [device real-time rollout and recovery](embedded/realtime-device.md) for the optional WSS pilot.
+## Persistent staging WSS and SSE
+
+Use this procedure once for the approved rollout of the two real-time migrations and images. Keep both flags false until the initial deployment is healthy. Confirm the existing HTTPS device heartbeat and the polling dashboard before changing transport. Complete the [device pilot checks](embedded/realtime-device.md) and [dashboard checks](admin-live-updates.md) during the supervised window.
+
+1. With the controller at the reviewed active release and the OTA window closed, apply the WSS route once from the known OTA proxy baseline. If already applied, verify the live read-only mount and the retained candidate instead of applying twice.
+
+   ```sh
+   sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py proxy-wss-apply
+   sudo cmp /opt/lockerreserve-cd/infra/staging/Caddyfile /var/lib/lockerreserve-cd/wss-proxy-reviewed.Caddyfile
+   ```
+
+2. Use `sudoedit /etc/locker-staging/compose.env`. Set each of these entries exactly once, preserving other settings and file permissions. The two true values are the normal staging policy after a successful pilot.
+
+   ```dotenv
+   DEVICE_WSS_ENABLED=true
+   ADMIN_SSE_ENABLED=true
+   STAGING_CADDYFILE=/var/lib/lockerreserve-cd/wss-proxy-reviewed.Caddyfile
+   ```
+
+3. Apply the saved flags to the current journaled API image. This briefly reconnects clients and verifies both effective flags, the image, OTA off, customer unlocking off, and the administrator ceiling. A same-image CI rerun can skip recreation, so use this operation for edits to the flags.
+
+   ```sh
+   sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py realtime-apply
+   ```
+
+4. Verify an authenticated pilot device reconnects and reports a reed change, an HTTPS-only device continues heartbeating, and two authenticated dashboard tabs update and recover after disconnect. Keep both flags true after validation. On later releases no activation step is required. CD and rollback read the same external file and change only image references. Ordinary deployments replace only API/web. An explicit Caddy recreation uses the retained read-only file. Docker's `unless-stopped` policy restarts running services with their saved configuration when Docker starts after reboot. Keep Docker enabled at boot and retain the private environment file and reviewed proxy files in host recovery backups.
+
+**Emergency fallback.** Set either flag to `false` in the same file and repeat `realtime-apply`. A disabled WSS endpoint returns capable firmware to HTTPS command polling and heartbeats. Disabling SSE returns the dashboard to polling. The flags are independent. Check health and the polling path after applying. Re-enable by restoring only that flag and applying again. If application fails, restore the prior saved values and repeat the operation. Release and rollback references stay intact.
+
+A transport-only fallback can leave the reviewed Caddy route installed. If proxy recovery itself is necessary, set `STAGING_CADDYFILE=/var/lib/lockerreserve-cd/wss-proxy-before.Caddyfile` and run `sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py proxy-wss-recover` during maintenance. Future proxy policy changes require reviewing and switching the pinned file, even when the repository Caddyfile changes.
+
+The optional [admin live update runbook](admin-live-updates.md) covers the second migration, SSE verification and rollback.

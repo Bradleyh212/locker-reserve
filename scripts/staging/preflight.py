@@ -25,6 +25,8 @@ def verify(c):
     proxy = s['caddy']['environment']
     require(api['DEVICE_MAX_PULSE_MS'] == '5000' and api['CUSTOMER_UNLOCK_PULSE_MS'] == '0', 'Expected administrator test ceiling 5000 and customer ceiling zero')
     require(api.get('ADMIN_UNLOCK_COOLDOWN_MS') in ('5000', '30000'), 'Invalid administrator cooldown')
+    require(all(api.get(k) in ('true', 'false') for k in ('DEVICE_WSS_ENABLED', 'ADMIN_SSE_ENABLED')),
+            'Invalid real-time transport setting')
     require(api['NODE_ENV'] == 'production', 'Secure cookies require production mode')
     require(re.fullmatch(r'pk_test_[A-Za-z0-9_]+', s['web']['build']['args']['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY']), 'Test publishable key required')
     for key in ['WEB_DOMAIN', 'API_DOMAIN']:

@@ -52,6 +52,7 @@ services:
     build: { context: ../../services/api, target: runner }
     environment:
       STAGING_CONFIG_FILE: /run/secrets/api_config
+      ADMIN_SSE_ENABLED: "${ADMIN_SSE_ENABLED:-false}"
       DEVICE_WSS_ENABLED: "${DEVICE_WSS_ENABLED:-false}"
       OTA_ENABLED: ${OTA_ENABLED:-false}
       FIRMWARE_RELEASE_DIR: /firmware
@@ -104,7 +105,7 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
       STAGING_ALLOWED_CIDRS: ${STAGING_ALLOWED_CIDRS:-127.0.0.1/32}
     ports: ["80:80", "443:443"]
-    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data", "caddyconfig:/config"]
+    volumes: ["${STAGING_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro", "caddydata:/data", "caddyconfig:/config"]
     networks:
       proxy: { ipv4_address: "${PROXY_IP:-172.30.88.2}" }
       outbound: {}

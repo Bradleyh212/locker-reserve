@@ -25,6 +25,25 @@ def apply_api(value, ref):
                "e.DEVICE_MAX_PULSE_MS===(process.argv[1]==='true'?'0':'5000') && e.CUSTOMER_UNLOCK_PULSE_MS==='0' ? 0 : 1)", value)
 
 
+def apply_realtime(refs):
+    cd.require_closed_window()
+    os.environ['OTA_ENABLED'] = 'false'
+    model = json.loads(cd.compose('config', '--format', 'json'))
+    env = model['services']['api']['environment']
+    flags = ('DEVICE_WSS_ENABLED', 'ADMIN_SSE_ENABLED')
+    expected = [env[k] for k in flags]
+    cd.require(all(v in ('true', 'false') for v in expected), 'Invalid real-time transport setting')
+    cd.require(cd.info('api') == cd.iid(refs['api']), 'Unexpected active API image')
+    cd.compose('up', '-d', '--no-deps', '--no-build', '--pull', 'never',
+               '--force-recreate', '--wait', '--wait-timeout', '180', 'api')
+    cd.require(cd.info('api') == cd.iid(refs['api']), 'API image mismatch')
+    cd.compose('exec', '-T', 'api', 'node', '-e',
+               "const e=require('./scripts/runtime-config.cjs').configuration(process.env);"
+               "process.exit(e.DEVICE_WSS_ENABLED===process.argv[1] && e.ADMIN_SSE_ENABLED===process.argv[2]"
+               " && e.OTA_ENABLED==='false' && e.CUSTOMER_UNLOCK_PULSE_MS==='0'"
+               " && e.DEVICE_MAX_PULSE_MS==='5000' ? 0 : 1)", *expected)
+
+
 def window(value, refs):
     marker = cd.STATE / 'ota-window.json'
     # Persist the interlock before the first mutation, including a retry after a crash.
@@ -127,7 +146,7 @@ def proxy(operation):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=('open', 'close', 'proxy-apply', 'proxy-recover', 'proxy-wss-apply', 'proxy-wss-recover',
+    parser.add_argument('operation', choices=('open', 'close', 'realtime-apply', 'proxy-apply', 'proxy-recover', 'proxy-wss-apply', 'proxy-wss-recover',
                                               'backup', 'restore-check'))
     parser.add_argument('bundle', nargs='?', type=Path)
     args = parser.parse_args()
@@ -151,6 +170,8 @@ def main():
                 if args.operation == 'open':
                     cd.verify_apps(record['refs'])
                 window('true' if args.operation == 'open' else 'false', record['refs'])
+            elif args.operation == 'realtime-apply':
+                apply_realtime(record['refs'])
             elif args.operation.startswith('proxy'):
                 proxy(args.operation)
             else:
