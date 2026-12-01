@@ -23,6 +23,13 @@ class ConfigBoundary(unittest.TestCase):
         self.c = json.loads(subprocess.check_output(['sh', str(Path(__file__).with_name('compose.sh')), '--profile', 'tools', 'config', '--format', 'json'], env=self.env))
     def test_valid(self):
         self.assertTrue(p.verify(self.c))
+    def test_cooldown(self):
+        env = self.c['services']['api']['environment']
+        self.assertEqual(env['ADMIN_UNLOCK_COOLDOWN_MS'], '5000')
+        env['ADMIN_UNLOCK_COOLDOWN_MS'] = '30000'
+        self.assertTrue(p.verify(self.c))
+        env['ADMIN_UNLOCK_COOLDOWN_MS'] = '0'
+        with self.assertRaises(AssertionError): p.verify(self.c)
     def test_no_public_database(self):
         self.c['services']['db']['ports'] = [{'published':'5432','target':5432}]
         with self.assertRaises(AssertionError): p.verify(self.c)
