@@ -10,4 +10,6 @@ Use the existing staging CD, verified paired backup, exact-SHA migration approva
 
 Use a spare non-actuating board and disconnected load for hardware validation. Check CA rejection, bearer rejection, heap/stack with two TLS sessions, reconnect after AP loss, and OPEN/CLOSED changes during a deliberately delayed HTTPS GET. Capture synchronized GPIO/host timestamps and correlate observations with database commits. Compare paired trials with WSS off/on; collect median and p95 command commit-to-wake, wake-to-GET, edge-to-commit, reconnect-to-first-GET and requests/minute. Keep the same network, sample count, fallback and heartbeat configuration. A healthy idle minute has nominally 30 vs 12 command polls plus periodic heartbeats. These are schedule-derived counts; no physical latency or rollback has been measured.
 
-After the OTA route baseline is present, use `sudo /opt/lockerreserve-cd/scripts/staging/maintenance.py proxy-wss-apply` for the reviewed WSS route and `proxy-wss-recover` to restore the exact former Caddyfile. Expect a brief proxy interruption.
+After the OTA route baseline is present, use `sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py proxy-wss-apply` for the reviewed WSS route and `proxy-wss-recover` to restore the exact former Caddyfile. Expect a brief proxy interruption.
+
+After supervised validation, retain WSS and SSE in the [persistent staging configuration](../staging-cd.md#persistent-staging-wss-and-sse).

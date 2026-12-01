@@ -44,13 +44,14 @@ PROXY_IP=172.30.91.2
     legacy = temporary/'legacy-Caddyfile'
     reviewed = (root/'infra/staging/Caddyfile').read_text()
     legacy.write_text(reviewed.replace(maintenance.OTA_PATHS, '').replace('/v1/device/live ', ''))
+    with envfile.open('a') as stream:
+        stream.write(f'STAGING_CADDYFILE={legacy}\n')
     def write_override(allow):
         override.write_text(f'''services:
   caddy:
     environment:
       TLS_ISSUER: internal
       STAGING_ALLOWED_CIDRS: {allow}
-    volumes: ["{legacy}:/etc/caddy/Caddyfile:ro"]
     ports: !override
       - '127.0.0.1:58080:80'
       - '127.0.0.1:58443:443'

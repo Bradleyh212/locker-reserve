@@ -6,7 +6,7 @@ Database triggers emit a small devices or inventory invalidation on commit. No p
 
 ## Staging
 
-Use the protected deployment workflow and exact-SHA migration approval for 20261201010000_admin_events (and 20261201000000_device_wake if deploying both together). Keep ADMIN_SSE_ENABLED=false for the first deploy. During approved maintenance set ADMIN_SSE_ENABLED=true for the API, recreate only that service using its journaled image, and check with two signed-in admin tabs that each shows Live updates. Verify an anonymous request receives 401. Drop the browser connection, change a fixture locker in an isolated database and reconnect; both tabs should converge to the latest result with no command POST. Roll back by setting the flag false and recreating the API using the existing release. Legacy clients continue polling. A feature-only rollback does not require reversing the additive database migration.
+Use the protected deployment workflow and exact-SHA migration approval for 20261201010000_admin_events (and 20261201000000_device_wake if deploying both together). Keep ADMIN_SSE_ENABLED=false for the first deploy. Follow the [persistent staging configuration procedure](staging-cd.md#persistent-staging-wss-and-sse) to enable SSE once, and check with two signed-in admin tabs that each shows Live updates. Verify an anonymous request receives 401. Drop the browser connection, change a fixture locker in an isolated database and reconnect; both tabs should converge to the latest result with no command POST. Roll back by setting the flag false and recreating the API using the existing release. Legacy clients continue polling. A feature-only rollback does not require reversing the additive database migration.
 
 ## Benchmark
 
