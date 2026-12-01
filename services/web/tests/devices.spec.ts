@@ -869,9 +869,19 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   await expect(card(page).getByText('Closed', {exact:true})).toBeVisible();
   const reads = state.reads;
   state.devices[0].doorState = 'OPEN';
-  await page.evaluate(() => {
+  const renderMs = await card(page).evaluate(element => new Promise<number>((resolve, reject) => {
+    const start = performance.now();
+    const observer = new MutationObserver(() => {
+      if (!element.textContent?.includes("Open")) return;
+      observer.disconnect();
+      clearTimeout(timeout);
+      resolve(performance.now() - start);
+    });
+    const timeout = setTimeout(() => { observer.disconnect(); reject(Error("Missing door update")); }, 5000);
+    observer.observe(element, {childList:true, subtree:true, characterData:true});
     for (let i=0;i<4;i++) window.dispatchEvent(new CustomEvent('fixture-live',{detail:'devices'}));
-  });
+  }));
+  if (process.env.RUN_REALTIME_BENCH === "1") console.log("Browser fixture SSE receipt to rendered door (ms)", renderMs);
   await expect(card(page).getByText('Open', {exact:true})).toBeVisible();
   expect(state.reads).toBe(reads + 1);
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-offline')));

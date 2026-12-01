@@ -6,7 +6,7 @@ export const statusLabels: Record<string, string> = {
   PENDING: "Command pending",
   FAILED: "Command failed",
   UNKNOWN: "Physical outcome unknown",
-  DELIVERED: "Delivered",
+  DELIVERED: "Delivery attempted",
 };
 
 export function readable(value: string) {

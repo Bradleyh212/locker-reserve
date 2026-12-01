@@ -11,3 +11,19 @@ Use the protected deployment workflow and exact-SHA migration approval for 20261
 ## Benchmark
 
 On an isolated fixture use browser DevTools Network to record a 5-minute idle trace before and after enabling SSE. Count snapshot GETs, SSE reconnects, and bytes transferred separately from command POSTs. For 100 simulated door transitions record the committed notification, receipt by EventSource and rendering of the corresponding door label. Use one host clock or record synchronization error. Report p50/p95 and the polling baseline; repeat with dropped connections, bursts and a blocked device HTTPS request. Periodic heartbeats may generate snapshots even when the door is stationary. Measure these costs before expanding the pilot.
+
+### Reproduce the synthetic timings
+
+Use a disposable local PostgreSQL 16 database named `locker_ci`, the CI test environment from `.github/workflows/ci.yml`, and OpenSSL. The harness binds a new TLS API to loopback and creates its own fake device, temporary CA and admin session. It rejects any other database name or non-loopback hostname. No physical device is used. For commit-to-notification timing specifically, start this disposable PostgreSQL with `track_commit_timestamp=on` before the sample insert.
+
+```sh
+cd services/api
+npm ci
+npx prisma generate
+npx prisma migrate deploy
+NODE_ENV=test RUN_REALTIME_BENCH=1 npx jest --runInBand realtime-benchmark.spec.ts
+```
+
+To measure rendering, use the web CI environment (including its loopback API URL), build the dashboard, then run `RUN_REALTIME_BENCH=1 npm run test:web -- --grep 'live invalidations'` in services/web. The Playwright fixture timestamps a simulated SSE message and the corresponding DOM mutation using the same browser clock. Run `sh firmware/scripts/run-host.sh` for the one-minute scheduling comparison.
+
+Five loopback samples on the development Mac gave median commit-to-wake 1 ms (millisecond timestamp precision), wake-to-completed HTTPS retrieval 2.59 ms, debounced-report send to database ACK 0.82 ms, and report send to refreshed API snapshot 1.99 ms. Starting a fresh TLS connection to receiving its synchronization hint took 1.70 ms median after disconnection. A separate Chrome fixture measured 103.5 ms from SSE receipt to the rendered door, including the 100 ms UI coalescing delay. These independent measurements exclude Wi-Fi loss detection, reconnect backoff, physical debounce and staging network latency. The firmware scheduling simulation counted 12 command GETs versus 30 over one idle minute. It excludes heartbeat traffic and event-triggered fetches.
