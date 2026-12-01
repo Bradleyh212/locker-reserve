@@ -25,7 +25,8 @@ inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
   char frame[128];
   const int n = snprintf(frame, sizeof(frame), "{\"boot\":\"%s\",\"state\":\"%s\",\"at\":%lld}",
                          boot, sample.canUnlock(at) ? "CLOSED" : "OPEN", (long long)stamp);
-  return esp_transport_write(ws, frame, n, 300) == n;
+  const auto textFrame = static_cast<ws_transport_opcodes_t>(WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT);
+  return esp_transport_ws_send_raw(ws, textFrame, frame, n, 300) == n;
 }
 inline void worker(void*) {
   String origin(API_BASE_URL);

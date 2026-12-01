@@ -2,6 +2,9 @@ import { Client } from 'pg';
 import { randomUUID } from 'node:crypto';
 
 (process.env.RUN_DEVICE_DB_TESTS === '1' ? it : it.skip)('wakes only for committed command inserts', async () => {
+  const target = new URL(process.env.DATABASE_URL!);
+  if (!['localhost', '127.0.0.1'].includes(target.hostname) || target.pathname !== '/locker_ci')
+    throw Error('Requires the loopback CI database');
   const config = { connectionString: process.env.DATABASE_URL };
   const observer = new Client(config), writer = new Client(config);
   const id = 'notify-' + randomUUID();
