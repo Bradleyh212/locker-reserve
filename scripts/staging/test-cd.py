@@ -59,7 +59,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_proxy_validation_and_switch_failures(self):
         reviewed = (cd.ROOT/'infra/staging/Caddyfile').read_bytes()
-        previous = reviewed.replace(maintenance.OTA_PATHS.encode(), b'')
+        previous = reviewed.replace(b'/v1/device/live ', b'').replace(maintenance.OTA_PATHS.encode(), b'')
         with patch.object(maintenance, 'proxy_config', return_value=('fixture', previous)), \
              patch.object(maintenance, 'validate_proxy') as validate, \
              patch.object(maintenance, 'proxy_switch') as switch:
