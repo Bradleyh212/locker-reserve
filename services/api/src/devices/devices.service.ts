@@ -295,20 +295,21 @@ export class DevicesService {
       );
     }
 
+    const issuedAt = new Date();
     const retryAt = recent ? cooldownEnd(recent, !scope) : 0;
-    if (Date.now() < retryAt)
+    if (issuedAt.getTime() < retryAt)
       throw new ConflictException({
         code: 'COOLDOWN',
         message: 'Waiting for cooldown',
         retryAt: new Date(retryAt),
       });
     const deadline = Math.min(
-      Date.now() + COMMAND_TTL_MS,
+      issuedAt.getTime() + COMMAND_TTL_MS,
       scope ? scope.endTime.getTime() - b.pulseMs : Infinity,
     );
-    if (deadline <= Date.now())
+    if (deadline <= issuedAt.getTime())
       throw new ConflictException('Insufficient time remaining for this pulse');
-    return { lockerId: d.lockerId, deadline };
+    return { lockerId: d.lockerId, issuedAt, deadline };
   }
   async createPulse(
     tx: Prisma.TransactionClient,
@@ -322,7 +323,7 @@ export class DevicesService {
       requestKey: string;
     },
   ) {
-    const { lockerId, deadline } = await this.checkPulse(tx, id, b, scope);
+    const { lockerId, issuedAt, deadline } = await this.checkPulse(tx, id, b, scope);
     return tx.deviceCommand.create({
       data: {
         deviceId: id,
@@ -330,6 +331,7 @@ export class DevicesService {
         requestedBy: actor,
         reason: b.reason.trim(),
         pulseMs: b.pulseMs,
+        issuedAt,
         expiresAt: new Date(deadline),
         ...(scope && {
           reservationId: scope.reservationId,

@@ -207,16 +207,42 @@ suite('device HTTP + PostgreSQL integration', () => {
       .set('Cookie', cookie)
       .send({ pulseMs: 5001, reason: 'over hard ceiling' })
       .expect(400);
-    const responses = await Promise.all(
-      [1, 2].map(() =>
+    // Hold the same device row until PostgreSQL observes both competing
+    // requests waiting. A transaction-start issuedAt would predate release.
+    const { pending, releaseTime, sawWaiter } = await db.$transaction(async (holder) => {
+      await holder.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${deviceId} FOR UPDATE`;
+      const pending = Promise.all([1, 2].map(() =>
         request(http)
           .post(`/v1/admin/devices/${deviceId}/unlock-requests`)
           .set('Cookie', cookie)
           .send({ pulseMs: 5000, reason: 'automated fake device' }),
-      ),
-    );
+      ));
+      const until = Date.now() + 3000;
+      let sawWaiter = false;
+      do {
+        const [row] = await holder.$queryRaw<{ waiting: boolean }[]>`
+          WITH RECURSIVE waiters(pid) AS (
+            SELECT pg_backend_pid()
+            UNION
+            SELECT l.pid FROM pg_locks l JOIN waiters w
+              ON w.pid = ANY(pg_blocking_pids(l.pid)) WHERE NOT l.granted
+          )
+          SELECT count(*) >= 3 AS waiting FROM waiters
+        `;
+        sawWaiter = row.waiting;
+        if (!sawWaiter) await new Promise(resolve => setTimeout(resolve, 10));
+      } while (!sawWaiter && Date.now() < until);
+      // Exceed database timestamp rounding before releasing the row.
+      if (sawWaiter) await new Promise(resolve => setTimeout(resolve, 50));
+      return { pending, releaseTime: Date.now(), sawWaiter };
+    });
+    const responses = await pending;
+    expect(sawWaiter).toBe(true);
     expect(responses.map((r) => r.status).sort()).toEqual([202, 409]);
     const id = responses.find((r) => r.status === 202)!.body.commandId;
+    const queued = await db.deviceCommand.findUniqueOrThrow({ where: { id } });
+    expect(queued.issuedAt.getTime()).toBeGreaterThanOrEqual(releaseTime);
+    expect(queued.expiresAt.getTime() - queued.issuedAt.getTime()).toBe(10000);
     // A door change between enqueue and polling prevents delivery.
     await db.lockerDevice.update({
       where: { id: deviceId },
