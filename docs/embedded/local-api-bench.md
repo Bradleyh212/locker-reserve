@@ -25,10 +25,7 @@ observations and durable audited commands. Redis does not own command delivery.
 5. Configure/build firmware/src/src.ino with actuation disabled initially. Keep
    firmware/device-check as a separate diagnostic. Verify heartbeat,
    reed observations, Wi-Fi loss and recovery. A last-seen age >=15s is offline.
-6. Validate a coil pulse ceiling independently; set DEVICE_MAX_PULSE_MS in the API
-   (defaults 0/disabled) and the matching firmware setting. Restart/reflash.
-7. In /devices request one supervised pulse with an audit reason. A 202 response
-   means queued, not physically unlocked. Inspect terminal result and hardware.
+6. Follow the [supervised USB bench procedure](supervised-solenoid-bench.md) for the private build, one-shot authorization, signal checks and first powered trial.
 
 Implemented routes:
 - GET /v1/admin/devices (admin cookie)
