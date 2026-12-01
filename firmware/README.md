@@ -188,3 +188,5 @@ Cloud actuation is disabled with a zero ceiling. Existing builds without the new
 optional `COMMAND_JOURNAL_NAMESPACE` macro retain `locker-api` unchanged.
 
 For the opt-in non-actuating update path, see [Supervised staging OTA](../docs/embedded/supervised-ota.md).
+
+For a supervised USB image using the registered staging identity and the VPS administrator dashboard, see [Staging USB unlock test](../docs/embedded/staging-usb-unlock.md).

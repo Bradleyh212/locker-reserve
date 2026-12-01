@@ -42,6 +42,19 @@ int main() {
   assert(permit.consume(11, 10001, 200, 200));
   assert(!permit.consume(12, 10001, 200, 200)); // duplicate never gets a second grant
 
+  // Staging commands use the API's expiry and replay checks and need no serial input.
+  for (unsigned requested : {1u, 200u, 500u, 1000u, 5000u}) {
+    FakeLockOutput output;
+    Locker staging(output, 5000);
+    assert(!protocol::rejection(true, true, 20000, 30000, 21000, 0, true));
+    assert(staging.requestPulse(requested, 29999) == PulseResult::Started);
+    staging.tick(29999 + requested - 1);
+    assert(output.active());
+    staging.tick(29999 + requested);
+    assert(!output.active() && output.activationCount() == 1);
+    assert(protocol::rejection(true, true, 20000, 30000, 22000, 20000, true));
+  }
+
   FakeLockOutput pin;
   Locker controller(pin, 200);
   assert(controller.requestPulse(200, 0) == PulseResult::Started);

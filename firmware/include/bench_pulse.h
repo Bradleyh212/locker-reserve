@@ -15,7 +15,7 @@ class Permit {
   }
   bool consume(std::uint64_t now, std::int64_t issued, int requested, int configured) {
     const bool allowed = armed_ && now - armedAt_ < 30000 && issued > utcAt_ &&
-      requested == configured && configured > 0 && configured <= static_cast<int>(HARD_MAX_PULSE_MS);
+      requested > 0 && requested == configured && configured > 0 && configured <= static_cast<int>(HARD_MAX_PULSE_MS);
     clear();
     return allowed;
   }

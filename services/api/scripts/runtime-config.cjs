@@ -12,7 +12,12 @@ function configuration(env) {
     throw new Error('Staging requires test Stripe keys and strong authentication configuration');
   const db = new URL(data.DATABASE_URL);
   if (db.hostname !== 'db' || db.pathname !== '/locker_staging' || db.protocol !== 'postgresql:') throw new Error('Staging database must be the isolated Compose database');
-  return { ...next, ...data, NODE_ENV: 'production', DEVICE_MAX_PULSE_MS: '0', CUSTOMER_UNLOCK_PULSE_MS: '0', DEVICE_TLS_KEY: '', DEVICE_TLS_CERT: '' };
+  // The migrator has no pulse setting. OTA maintenance also keeps the API disarmed.
+  const ceiling = env.DEVICE_MAX_PULSE_MS ?? '0';
+  if (!['0', '5000'].includes(ceiling) || (env.CUSTOMER_UNLOCK_PULSE_MS ?? '0') !== '0')
+    throw new Error('Invalid staging pulse policy');
+  const adminCeiling = env.OTA_ENABLED === 'false' ? ceiling : '0';
+  return { ...next, ...data, NODE_ENV: 'production', DEVICE_MAX_PULSE_MS: adminCeiling, CUSTOMER_UNLOCK_PULSE_MS: '0', DEVICE_TLS_KEY: '', DEVICE_TLS_CERT: '' };
 }
 module.exports = { configuration };
 if (require.main === module) {

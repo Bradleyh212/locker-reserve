@@ -10,7 +10,7 @@ The generic image contains the fixed staging origin and verified public CA roots
 
 ## Prepare the server during a separately approved maintenance window
 
-1. After reviewed merge, wait for the main publisher and hold GitHub’s **staging** review. Record its full SHA. Use a root Bash shell in the separate controller checkout. Keep the main-only reviewer rule, existing forced SSH command, allowlist, and both zero pulse ceilings. Keep the private Compose OTA flag absent or false. After operator approval:
+1. After reviewed merge, wait for the main publisher and hold GitHub’s **staging** review. Record its full SHA. Use a root Bash shell in the separate controller checkout. Keep the main-only reviewer rule, existing forced SSH command, allowlist, and zero customer ceiling. Keep the private Compose OTA flag absent or false. After operator approval:
 
    ```bash
    set -euo pipefail
@@ -36,7 +36,7 @@ The generic image contains the fixed staging origin and verified public CA roots
    compose --profile tools run --rm --no-deps --pull never --user 0 --entrypoint sh migrate -ec 'test -z "$(ls -A /firmware)" && chown node:node /firmware && chmod 0700 /firmware'
    ```
 
-   Verify the scratch restore has seven migrations and representative history. Review any existing approval or populated volume before proceeding. Approve the waiting main deployment. Verify its healthy journal, exact SHA, eight finished migrations, five healthy services and both zero ceilings. The receiver owns the migration and application switch. See [backend rollback and incomplete migration recovery](../staging-cd.md#recovery-and-troubleshooting).
+   Verify the scratch restore has seven migrations and representative history. Review any existing approval or populated volume before proceeding. Approve the waiting main deployment. Verify its healthy journal, exact SHA, eight finished migrations, five healthy services and normal API ceilings of 5000 ms for administrators and zero for customers. The receiver owns the migration and application switch. See [backend rollback and incomplete migration recovery](../staging-cd.md#recovery-and-troubleshooting).
 
 2. Schedule a brief proxy interruption after backend health passes. Caddy 2.10.2 uses a single ingress container with its admin API disabled. The local operator command discovers the live bind, compares the mounted bytes with the reviewed pre-OTA policy, checks the proxy image, environment and storage, and validates the staged candidate. It recreates only Caddy, reusing certificates and network settings. It verifies HTTPS authentication responses and private API health. Failed startup or verification triggers restoration from the captured root-owned copy. A failed validation leaves the running proxy alone.
 
@@ -94,7 +94,7 @@ The generic image contains the fixed staging origin and verified public CA roots
    sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py open
    ```
 
-   This recreates the API at the journal’s current immutable image, checks the live flag and both zero ceilings, and blocks deploy/rollback until the window closes. Keep private Compose settings and CI secrets untouched. Use the origin that issued the administrator cookie; for dashboard login set API=https://staging.lockerreserve.com/api. Inspect release history and choose the exact RELEASE_ID returned for this device (use OTA_RELEASE_ID below to distinguish it from the Compose release):
+   This recreates the API at the journal’s current immutable image, checks the effective flag and pulse policy (both zero while open, admin 5000/customer zero after closing), and blocks deploy/rollback until the window closes. Keep private Compose settings and CI secrets untouched. Use the origin that issued the administrator cookie; for dashboard login set API=https://staging.lockerreserve.com/api. Inspect release history and choose the exact RELEASE_ID returned for this device (use OTA_RELEASE_ID below to distinguish it from the Compose release):
 
    ```sh
    curl -fsS -b "$ADMIN_COOKIE_JAR" "$API/v1/admin/firmware-releases?deviceId=$DEVICE_ID"
@@ -115,3 +115,21 @@ The generic image contains the fixed staging origin and verified public CA roots
    Close is retryable after an interrupted open or close. If verification fails, retain the window interlock, suspend approvals, and retry close after investigating API health. An opening failure attempts to restore the disabled setting. Neither operation replaces the release journal, rollback pair, or CD image override. Disablement blocks new requests; it cannot cancel bytes already committed to flash.
 
 A firmware downgrade after a successfully validated install is a separate approved release built from reviewed known-good code with a higher build number. Bootloader rollback covers an unvalidated trial. See [Espressif's OTA state machine](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/ota.html).
+
+## Dashboard-capable physical locker
+
+The working staging USB test firmware is OTA-off. Leave it installed until a separately approved physical maintenance window. The zero-pulse instructions above are for the standard OTA family. For the physical locker select the **dashboard** family for both the initial USB bootstrap and every subsequent OTA release. These artifacts have distinct version names and use the timed GPIO26 output and GPIO27 reed interlock from PR #25. The USB profile and public image use the same command journal and device identity. No serial arming is needed for ordinary dashboard use.
+
+1. Confirm the deployed backend and operator controller include this change. On an existing eight-migration database, verify migration status; skip the one-time seven-migration upgrade and empty-volume initialization. Probe the deployed Caddy routes before scheduling any proxy change. Take the paired backup and complete an isolated restore. Keep an independently recoverable copy off-host.
+2. Schedule a **separately approved** bench session, disconnect coil power, and confirm the registered device and queue. Use the original cloud profile without editing it. Keep the previous working USB image. Build a private bootstrap into a new protected directory using the reviewed checkout:
+
+   ```sh
+   umask 077
+   python3 scripts/ota-build.py --dashboard --build 1 --usb-profile "$PROFILE" --output "$NEW_PRIVATE_DIR"
+   ```
+
+   Follow the partition readback and byte comparison in [the USB runbook](staging-usb-unlock.md) with this output directory. Stop on mismatch. Use the guarded, erase-disabled USB upload only with separate hardware authorization. Confirm registration, healthy heartbeat, completed bootstrap validation, unchanged journal and `ota-dashboard-1-…` with a 5000 ms device maximum.
+3. For each update use the 30-day **locker-esp32-dashboard** artifact from a successful protected-main push. Verify the checksum and provenance, publish its application to this device, then open the maintenance window. Check inactive output, zero effective API pulse ceilings and no unresolved commands. Approve the device-specific release using the authenticated API as above. The board retains its dashboard capability while the server suspends unlocking for maintenance.
+4. Observe verification, reboot, healthy heartbeat and the terminal UPDATED result naming the expected dashboard version. Verify both reed states, original device identity and journal continuity. Close the window and verify OTA off, administrator 5000, customer zero. Inspect dashboard eligibility without submitting a pulse. If the trial fails, confirm the previous version and terminal rollback report; if network or boot recovery fails, keep the coil disconnected and recover via the previous USB image without erasing NVS. A bench rehearsal with lost power/network and a failed trial on a spare board is still required.
+
+**Off-host recovery:** The local backup or a second directory on the VPS does not survive host loss. Use a separately administered encrypted backup repository with pinned trust, independent recovery keys and an owner-approved retention policy. For example, with a provisioned restic repository, run `restic backup "$bundle"` and record its snapshot ID. From an isolated recovery host with independent key custody, run `restic check --read-data` and `restic restore "$SNAPSHOT" --target "$EMPTY_RECOVERY_DIR"`. Locate the restored bundle and run the documented paired restore-check against a disposable deployment with matching images. Confirm migration and representative record counts, every release blob hash, and API/migrator permissions. Record the snapshot, test date and custody of the recovery key outside the VPS. Destination, retention and successful external recovery require operator verification.

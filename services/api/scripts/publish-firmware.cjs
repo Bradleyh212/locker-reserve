@@ -20,7 +20,7 @@ const image = fs.readFileSync(imagePath);
 const sha256 = createHash('sha256').update(image).digest('hex');
 if (sha256 !== expectedHash || image[0] !== 0xe9 || image.readUInt16LE(12) !== 0 ||
     image.readUInt32LE(32) !== 0xabcd5432) throw new Error('Digest or ESP32 application descriptor mismatch');
-const match = /^ota-([1-9][0-9]*)-([0-9a-f]{12})\.bin$/.exec(path.basename(imagePath));
+const match = /^ota-(?:dashboard-)?([1-9][0-9]*)-([0-9a-f]{12})\.bin$/.exec(path.basename(imagePath));
 if (!match) throw new Error('Expected CI versioned application filename');
 const version = path.basename(imagePath, '.bin');
 const buildNumber = Number(match[1]);

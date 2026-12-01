@@ -20,8 +20,9 @@ def apply_api(value, ref):
                '--force-recreate', '--wait', '--wait-timeout', '180', 'api')
     cd.require(cd.info('api') == cd.iid(ref), 'API image mismatch')
     cd.compose('exec', '-T', 'api', 'node', '-e',
-               "const e=process.env;process.exit(e.OTA_ENABLED===process.argv[1] && "
-               "e.DEVICE_MAX_PULSE_MS==='0' && e.CUSTOMER_UNLOCK_PULSE_MS==='0' ? 0 : 1)", value)
+               "const e=require('./scripts/runtime-config.cjs').configuration(process.env);"
+               "process.exit(e.OTA_ENABLED===process.argv[1] && "
+               "e.DEVICE_MAX_PULSE_MS===(process.argv[1]==='true'?'0':'5000') && e.CUSTOMER_UNLOCK_PULSE_MS==='0' ? 0 : 1)", value)
 
 
 def window(value, refs):

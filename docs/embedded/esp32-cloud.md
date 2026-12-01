@@ -22,7 +22,7 @@ pulses are unchanged. Delivery/pulse completion is never proof of door opening.
 Contact OPEN/CLOSED is an observation, not proof of mechanical latch engagement.
 No real Wi-Fi/reset/pulse/timing acceptance is claimed by the simulations.
 
-Staging runtime forces `DEVICE_MAX_PULSE_MS=0` and `CUSTOMER_UNLOCK_PULSE_MS=0`.
+This connectivity profile always reports actuation disabled and a zero device ceiling, including when the [staging administrator test](../staging-cd.md#administrator-unlock-test) is deployed.
 The generated firmware independently sets `ACTUATION_ENABLED=false` and
 `MAX_PULSE_MS=0`. Both administrator/customer submissions and delivery of historical
 queued commands remain denied. Do not change the runtime loader to permit pulses.

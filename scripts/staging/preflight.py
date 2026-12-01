@@ -23,7 +23,7 @@ def verify(c):
     require(c['networks']['data']['internal'] and c['networks']['proxy']['internal'], 'Private networks required')
     api = s['api']['environment']
     proxy = s['caddy']['environment']
-    require(api['DEVICE_MAX_PULSE_MS'] == '0' and api['CUSTOMER_UNLOCK_PULSE_MS'] == '0', 'Actuation must stay disabled')
+    require(api['DEVICE_MAX_PULSE_MS'] == '5000' and api['CUSTOMER_UNLOCK_PULSE_MS'] == '0', 'Expected administrator test ceiling 5000 and customer ceiling zero')
     require(api['NODE_ENV'] == 'production', 'Secure cookies require production mode')
     require(re.fullmatch(r'pk_test_[A-Za-z0-9_]+', s['web']['build']['args']['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY']), 'Test publishable key required')
     for key in ['WEB_DOMAIN', 'API_DOMAIN']:

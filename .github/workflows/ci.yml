@@ -150,6 +150,18 @@ jobs:
         run: |
           python3 scripts/ota-build.py --build "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/ota"
           (cd "$RUNNER_TEMP/ota" && sha256sum -c SHA256SUMS)
+      - name: Build and verify dashboard-capable OTA application
+        run: |
+          python3 scripts/ota-build.py --dashboard --build "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/ota-dashboard"
+          (cd "$RUNNER_TEMP/ota-dashboard" && sha256sum -c SHA256SUMS)
+      - name: Retain dashboard application from protected main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: locker-esp32-dashboard-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ota-dashboard/
+          retention-days: 30
+          if-no-files-found: error
       - name: Retain application from protected main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

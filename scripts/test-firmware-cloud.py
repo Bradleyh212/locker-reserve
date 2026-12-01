@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +12,11 @@ import unittest
 spec = importlib.util.spec_from_file_location('cloud', Path(__file__).with_name('firmware-cloud.py'))
 cloud = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud)
+
+
+stage_spec = importlib.util.spec_from_file_location('stage', Path(__file__).with_name('staging-usb-test.py'))
+stage = importlib.util.module_from_spec(stage_spec)
+stage_spec.loader.exec_module(stage)
 
 
 class Profiles(unittest.TestCase):
@@ -33,6 +40,39 @@ class Profiles(unittest.TestCase):
         self.assertIn(json.dumps(self.data['wifi_ssid']), header)
         self.assertEqual(header.count('BEGIN CERTIFICATE'), 2)
         self.assertEqual(os.stat(self.profile).st_mode & 0o777, 0o600)
+
+    def test_unacknowledged_enabled_cli_leaves_no_flashable_output(self):
+        output = self.folder / 'enabled'
+        result = subprocess.run([
+            sys.executable, stage.__file__, '--profile', str(self.profile),
+            '--enable-actuation', '--max-pulse-ms', '5000', '--output', str(output)
+        ], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refused before compilation', result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_staging_test_keeps_identity_and_limits(self):
+        original = cloud.render(self.profile).splitlines()
+        disabled = stage.render(self.profile).splitlines()
+        self.assertIn('#define MAX_PULSE_MS 5000', disabled)
+        self.assertIn('#define ACTUATION_ENABLED false', disabled)
+        with self.assertRaises(ValueError):
+            stage.render(self.profile, enable=True)
+        armed = stage.render(self.profile, enable=True, acknowledged=True).splitlines()
+        for line in original:
+            if not line.startswith(('#define ACTUATION_ENABLED', '#define MAX_PULSE_MS')):
+                self.assertIn(line, armed)
+        self.assertIn('#define MAX_PULSE_MS 0', original)
+        self.assertIn('#define MAX_PULSE_MS 5000', armed)
+        self.assertIn('#define MAX_PULSE_MS 200', stage.render(self.profile, True, 200))
+        self.assertIn('#define ACTUATION_ENABLED true', armed)
+        self.assertIn('#define OTA_ENABLED 0', armed)
+        self.assertIn('#define STAGING_USB_ACTUATION_TEST 1', armed)
+        self.assertFalse(any('SUPERVISED_USB_BENCH' in line for line in armed))
+        for ms, acknowledged in [(0, False), (201, False), (5001, True)]:
+            with self.assertRaises(ValueError):
+                stage.render(self.profile, True, ms, acknowledged)
+        self.assertIn('#define MAX_PULSE_MS 5000', stage.render(self.profile, True, 5000, True))
 
     def test_cloud_journal_is_stable_and_separate_from_mac(self):
         first = cloud.render(self.profile)

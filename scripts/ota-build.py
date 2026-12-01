@@ -14,8 +14,13 @@ cloud = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud)
 
 
-def header(build, sha, profile):
-    version = f'ota-{build}-{sha[:12]}'
+def image_version(build, sha, dashboard):
+    family = 'ota-dashboard' if dashboard else 'ota'
+    return f'{family}-{build}-{sha[:12]}'
+
+
+def header(build, sha, profile, dashboard=False):
+    version = image_version(build, sha, dashboard)
     seed = ''
     if profile:
         v = cloud.profile_values(profile)
@@ -35,8 +40,9 @@ def header(build, sha, profile):
 #define DEVICE_ID locker::identity::device.c_str()
 #define LOCKER_ID locker::identity::lockerId.c_str()
 #define COMMAND_JOURNAL_NAMESPACE locker::identity::journal.c_str()
-#define ACTUATION_ENABLED false
-#define MAX_PULSE_MS 0
+#define OTA_DASHBOARD_PROFILE {int(dashboard)}
+#define ACTUATION_ENABLED {'true' if dashboard else 'false'}
+#define MAX_PULSE_MS {5000 if dashboard else 0}
 #define API_BASE_URL "https://{cloud.HOST}"
 #define API_CA_PEM R"LR_CA({cloud.trust_bundle()})LR_CA"
 '''
@@ -63,11 +69,12 @@ def main():
     p.add_argument('--build', required=True, type=int)
     p.add_argument('--output', required=True, type=Path)
     p.add_argument('--usb-profile', type=Path, help='Private USB bootstrap only')
+    p.add_argument('--dashboard', action='store_true', help='Build the separate dashboard-capable OTA family')
     args = p.parse_args()
     if not 1 <= args.build < 2**31 or (args.usb_profile and args.build != 1):
         p.error('Use build 1 for USB and an increasing positive integer for OTA')
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-    config = header(args.build, sha, args.usb_profile)
+    config = header(args.build, sha, args.usb_profile, args.dashboard)
     if args.usb_profile:
         cloud.build(config, args.output, 'arduino-cli')
         validate(args.output)
@@ -80,7 +87,7 @@ def main():
             print((directory / 'compile.log').read_text())  # public build only
             raise
         image = validate(directory)
-    name = f'ota-{args.build}-{sha[:12]}.bin'
+    name = image_version(args.build, sha, args.dashboard) + '.bin'
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / name).write_bytes(image)
     (args.output / 'SHA256SUMS').write_text(f'{hashlib.sha256(image).hexdigest()}  {name}\n')

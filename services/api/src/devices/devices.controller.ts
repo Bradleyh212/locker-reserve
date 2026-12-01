@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Headers,
   HttpCode,
@@ -44,13 +45,16 @@ export class AdminDevicesController {
   unlock(
     @Param('id') id: string,
     @Body() body: unknown,
-    @Req() req: { admin?: { sub?: string } },
+    @Req() req: { admin?: { sub?: string; role?: string } },
   ) {
-    return this.service.enqueue(
-      id,
-      body,
-      req.admin?.sub ?? 'authenticated-admin',
-    );
+    const actor = req.admin;
+    if (
+      actor?.role !== 'admin' ||
+      typeof actor.sub !== 'string' ||
+      !actor.sub.trim()
+    )
+      throw new ForbiddenException('An identified administrator is required');
+    return this.service.enqueue(id, body, actor.sub);
   }
 }
 
