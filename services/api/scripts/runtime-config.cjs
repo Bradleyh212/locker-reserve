@@ -16,6 +16,8 @@ function configuration(env) {
   const ceiling = env.DEVICE_MAX_PULSE_MS ?? '0';
   if (!['0', '5000'].includes(ceiling) || (env.CUSTOMER_UNLOCK_PULSE_MS ?? '0') !== '0')
     throw new Error('Invalid staging pulse policy');
+  if (env.ADMIN_UNLOCK_COOLDOWN_MS !== undefined && !['5000', '30000'].includes(env.ADMIN_UNLOCK_COOLDOWN_MS))
+    throw new Error('Invalid staging administrator cooldown');
   const adminCeiling = env.OTA_ENABLED === 'false' ? ceiling : '0';
   return { ...next, ...data, NODE_ENV: 'production', DEVICE_MAX_PULSE_MS: adminCeiling, CUSTOMER_UNLOCK_PULSE_MS: '0', DEVICE_TLS_KEY: '', DEVICE_TLS_CERT: '' };
 }

@@ -18,6 +18,9 @@ test('only the normal API receives the administrator ceiling', () => using(sampl
   assert.equal(result.DEVICE_MAX_PULSE_MS, '5000');
   assert.equal(result.CUSTOMER_UNLOCK_PULSE_MS, '0');
   assert.equal(result.DEVICE_TLS_KEY, '');
+  for (const ms of ['5000', '30000'])
+    assert.equal(configuration({...env, ADMIN_UNLOCK_COOLDOWN_MS:ms}).ADMIN_UNLOCK_COOLDOWN_MS, ms);
+  assert.throws(() => configuration({...env, ADMIN_UNLOCK_COOLDOWN_MS:'0'}));
   for (const ota of [undefined, 'true', 'invalid'])
     assert.equal(configuration({...env, OTA_ENABLED:ota}).DEVICE_MAX_PULSE_MS, '0');
   assert.equal(configuration({STAGING_CONFIG_FILE:file}).DEVICE_MAX_PULSE_MS, '0');

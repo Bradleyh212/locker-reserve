@@ -100,3 +100,17 @@ sudo docker exec locker-staging-api-1 node -e 'const e=require("./scripts/runtim
 Expect `5000 0 false`. Check Devices read-only for a fresh heartbeat and the board's reported capability. A board reporting disabled/0 remains ineligible. The standard cloud and OTA artifacts deliberately report disabled. A separate, USB-installed **non-OTA staging test profile** must use the existing staging HTTPS identity, CA and persistent command-journal namespace, explicitly enable actuation, and advertise the independently qualified device ceiling. A local-IP bench image does not target the VPS. Never overwrite the device capability in the database. No migration or deployment automatically sends a pulse.
 
 Before a powered trial, validate the gate waveform with 12 V disconnected, qualify the coil on-time/off-time, voltage/current, MOSFET and thermal limits, and supervise the hardware disconnect. Enter the qualified duration explicitly, beginning with 0.200 seconds. Keep power disconnected during configuration and for any uncertain outcome. To end the test disable the board and use the approved CD rollback or reviewed zero-limit release for the server. A queued/delivered command cannot be recalled by changing the server limit. An OTA maintenance window suppresses both ceilings while open. Closing it restores the normal administrator test policy.
+
+### Administrator unlock cooldown
+
+The staging API defaults to 5000 ms of rest after it receives the previous
+command result. When a completion timestamp is absent it uses the issue time.
+An unresolved command still blocks another request. The dashboard uses the
+deadline returned by the API and rechecks eligibility when the timer expires.
+The 5000 ms administrator pulse ceiling is separate. Customer unlocking stays disabled.
+
+To select the longer interval, set `ADMIN_UNLOCK_COOLDOWN_MS=30000` in the
+staging Compose environment. The supported values are 5000 and 30000. For
+this release install the reviewed controller revision and deploy the updated
+API through the normal approval process. An already running API retains its
+current setting until recreated. No database migration or firmware update is required.
