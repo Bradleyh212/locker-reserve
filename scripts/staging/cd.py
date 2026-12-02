@@ -206,12 +206,19 @@ def backup_release(sha):
     return backup
 
 
+def publish_catalog(sha):
+    # The migrator is already pinned by digest and checked against this SHA.
+    compose('--profile', 'tools', 'run', '--rm', '--no-deps', '--pull', 'never',
+            '-e', 'FIRMWARE_RELEASE_DIR=/firmware', 'migrate', 'node', 'scripts/publish-catalog.cjs', sha)
+
+
 def deploy(sha, refs):
     record = read('release.json')
     require(not record or record['phase'] in ('healthy', 'rolled-back'), 'Incomplete release; inspect journal first')
     preflight(sha, refs)
     if record and record['phase'] == 'healthy' and record['refs'] == refs:
         verify_apps(refs)
+        publish_catalog(sha)
         return
     previous, previous_sha = snapshot()
     pending = migrations(sha)
@@ -233,6 +240,7 @@ def deploy(sha, refs):
         rollback(record)
         raise
     save('release.json', {**record, 'phase': 'healthy', 'active_sha': sha})
+    publish_catalog(sha)
     print(f'Staging {sha}: api/web revision verified; db/redis/caddy healthy.')
 
 

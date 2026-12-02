@@ -13,3 +13,7 @@
 !scripts/publish-firmware.cjs
 !scripts/provision-device.cjs
 !scripts/staging-device.cjs
+
+!public-firmware/
+!public-firmware/**
+!scripts/publish-catalog.cjs
