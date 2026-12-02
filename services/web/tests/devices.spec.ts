@@ -236,7 +236,7 @@ test("validates a supervised pulse, retains duration, and never resends on close
     cooldownUntil: when,
   };
   release();
-  await expect(d.getByRole("status")).toContainText("Pulse requested");
+  await expect(d.getByRole("status").filter({ hasText: "Pulse requested" })).toBeVisible();
   await expect(d.getByText(/Waiting for cooldown/)).toBeVisible();
   expect(s.posts).toEqual([{ pulseMs: 1125, reason: "Observe test rig" }]);
 });
@@ -852,7 +852,13 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
       onmessage?: (event: MessageEvent) => void;
       onerror?: () => void;
       receive = (e: Event) => this.onmessage?.(new MessageEvent('message', { data: (e as CustomEvent).detail }));
-      lost = () => this.onerror?.();
+      static readonly CONNECTING = 0;
+      static readonly CLOSED = 2;
+      readyState = 1;
+      lost = (event: Event) => {
+        this.readyState = (event as CustomEvent<number>).detail;
+        this.onerror?.();
+      };
       constructor() {
         window.addEventListener('fixture-live', this.receive);
         window.addEventListener('fixture-offline', this.lost);
@@ -884,7 +890,9 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   if (process.env.RUN_REALTIME_BENCH === "1") console.log("Browser fixture SSE receipt to rendered door (ms)", renderMs);
   await expect(card(page).getByText('Open', {exact:true})).toBeVisible();
   expect(state.reads).toBe(reads + 1);
-  await page.evaluate(() => window.dispatchEvent(new Event('fixture-offline')));
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-offline',{detail:0})));
+  await expect(page.getByText(/Reconnecting/)).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-offline',{detail:2})));
   await expect(page.getByText(/Periodic updates/)).toBeVisible();
   state.devices[0].doorState = 'CLOSED';
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'snapshot'})));
@@ -908,7 +916,7 @@ test("firmware installation needs an explicit compatible selection and audit rea
   await expect(panel.getByText('WSS connected')).toBeVisible();
   const approve=panel.getByRole('button',{name:'Approve installation'});
   await expect(approve).toBeDisabled();
-  await panel.getByLabel('Release',{exact:true}).selectOption('reviewed');
+  await panel.getByRole('combobox',{name:'Release',exact:true}).selectOption('reviewed');
   await expect(approve).toBeDisabled();
   await panel.getByLabel('Audit reason').fill('Supervised fixture installation');
   expect(approvals).toHaveLength(0);

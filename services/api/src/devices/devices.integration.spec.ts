@@ -136,7 +136,7 @@ suite('device HTTP + PostgreSQL integration', () => {
         sha256: createHash('sha256').update(image).digest('hex'), sizeBytes: image.length,
       } });
       await db.lockerDevice.update({ where: { id: deviceId }, data: {
-        lastSeen: new Date(), outputState: 'INACTIVE', actuationEnabled: false, maxPulseMs: 0,
+        lastSeen: new Date(), firmwareVersion: 'ota-1-000000000000', outputState: 'INACTIVE', actuationEnabled: false, maxPulseMs: 0,
       } });
       const approval = '/v1/admin/devices/' + deviceId + '/firmware-updates';
       const selection = { releaseId: release.id, reason: 'supervised test' };
