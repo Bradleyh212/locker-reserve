@@ -102,6 +102,8 @@ export class AdminFirmwareUpdatesController {
   ) {
     if (!req.admin?.sub || req.admin.role !== 'admin')
       throw new ForbiddenException();
+    if (req.headers.origin && (req.headers.origin !== process.env.CORS_ORIGIN || !req.is('application/json')))
+      throw new ForbiddenException();
     return this.firmware.requestUpdate(id, body, req.admin.sub);
   }
 

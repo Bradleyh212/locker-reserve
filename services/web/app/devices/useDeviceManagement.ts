@@ -10,6 +10,7 @@ export function useDeviceManagement(onInventory?: () => void) {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [clock, setClock] = useState<ClockSample | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [live, setLive] = useState(false);
   const pending = useRef(false);
   const request = useRef<AbortController | null>(null);
@@ -72,6 +73,7 @@ export function useDeviceManagement(onInventory?: () => void) {
       source = stream;
       stream.onmessage = event => {
         connected = true;
+        setReconnecting(false);
         setLive(true);
         if (event.data === "snapshot" || event.data === "inventory") schedule(true, true);
         else if (event.data === "devices") schedule(true, false);
@@ -79,6 +81,7 @@ export function useDeviceManagement(onInventory?: () => void) {
       stream.onerror = () => {
         connected = false;
         setLive(false);
+        setReconnecting(stream.readyState === EventSource.CONNECTING);
         if (stream.readyState === EventSource.CLOSED && mounted.current)
           retry = setTimeout(connect, 30000);
       };
@@ -176,5 +179,5 @@ export function useDeviceManagement(onInventory?: () => void) {
     }
   }
 
-  return { devices, live, clock, connectionError, busy, feedback, pulse, refresh };
+  return { devices, live, reconnecting, clock, connectionError, busy, feedback, pulse, refresh };
 }

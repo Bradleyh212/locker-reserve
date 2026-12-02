@@ -204,3 +204,14 @@ model FirmwareUpdate {
 
   @@index([deviceId, issuedAt])
 }
+
+model OtaWindowRequest {
+  id          String    @id @db.Uuid
+  operation   String
+  actor       String
+  reason      String
+  revision    String
+  requestedAt DateTime  @default(now()) @db.Timestamptz
+  status      String    @default("QUEUED")
+  finishedAt  DateTime? @db.Timestamptz
+}

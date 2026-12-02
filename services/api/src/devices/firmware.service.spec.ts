@@ -248,7 +248,7 @@ describe('firmware OTA service', () => {
       actuationEnabled: false,
       maxPulseMs: 0,
       lastSeen: new Date(),
-      firmwareVersion: 'usb-build',
+      firmwareVersion: 'ota-1-000000000000',
     });
     db.firmwareRelease.findUnique.mockResolvedValue(release);
     db.firmwareRelease.findFirst.mockResolvedValue(null);

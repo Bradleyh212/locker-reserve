@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import json
 import os
+import uuid
 from pathlib import Path
 import subprocess
 import tempfile
@@ -144,9 +145,37 @@ def proxy(operation):
         raise
 
 
+def process_window(record):
+    # The caller holds deploy.lock. Only a fresh intent for this running revision
+    # can change the API. An interrupted APPLYING request requires reconciliation.
+    row = cd.sql("""SELECT id,operation FROM "OtaWindowRequest" WHERE status='QUEUED' LIMIT 1""")
+    if not row:
+        return
+    raw, operation = row.split('|')
+    request_id = str(uuid.UUID(raw))
+    cd.require(operation in ('open', 'close'), 'Invalid maintenance operation')
+    sha = record['active_sha']
+    import re
+    cd.require(re.fullmatch(cd.SHA, sha), 'Invalid journal revision')
+    changed = cd.sql(f"""UPDATE "OtaWindowRequest" SET status='APPLYING'
+        WHERE id='{request_id}' AND status='QUEUED' AND revision='{sha}'
+        AND "requestedAt">clock_timestamp()-interval '90 seconds' AND ota_window_safe() RETURNING id""")
+    if request_id not in changed.splitlines():
+        cd.sql(f"""UPDATE "OtaWindowRequest" SET status='FAILED', "finishedAt"=now()
+            WHERE id='{request_id}' AND status='QUEUED'""")
+        return
+    cd.verify_apps(record['refs'])
+    cd.compose('exec','-T','api','node','-e',
+               "process.exit(process.env.OTA_WINDOW_CONTROL==='true' ? 0 : 1)")
+    cd.require(cd.sql('SELECT ota_window_safe()') == 't', 'Window safety changed; reconcile before retry')
+    window('true' if operation == 'open' else 'false', record['refs'])
+    cd.sql(f"""UPDATE "OtaWindowRequest" SET status='APPLIED', "finishedAt"=now()
+        WHERE id='{request_id}' AND status='APPLYING'""")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=('open', 'close', 'realtime-apply', 'proxy-apply', 'proxy-recover', 'proxy-wss-apply', 'proxy-wss-recover',
+    parser.add_argument('operation', choices=('process-window', 'open', 'close', 'realtime-apply', 'proxy-apply', 'proxy-recover', 'proxy-wss-apply', 'proxy-wss-recover',
                                               'backup', 'restore-check'))
     parser.add_argument('bundle', nargs='?', type=Path)
     args = parser.parse_args()
@@ -170,6 +199,8 @@ def main():
                 if args.operation == 'open':
                     cd.verify_apps(record['refs'])
                 window('true' if args.operation == 'open' else 'false', record['refs'])
+            elif args.operation == 'process-window':
+                process_window(record)
             elif args.operation == 'realtime-apply':
                 apply_realtime(record['refs'])
             elif args.operation.startswith('proxy'):

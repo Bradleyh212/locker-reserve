@@ -1,0 +1,11 @@
+[Unit]
+Description=Process one LockerReserve supervised OTA window request
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/lockerreserve-cd/scripts/staging/maintenance.py process-window
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lockerreserve-cd
+PrivateTmp=true
+NoNewPrivileges=true

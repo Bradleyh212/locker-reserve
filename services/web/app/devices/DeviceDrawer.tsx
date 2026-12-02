@@ -1,3 +1,4 @@
+import FirmwarePanel from './FirmwarePanel';
 import { useEffect, useRef, useState } from "react";
 import { X, ChevronDown, Clock3 } from "lucide-react";
 import { formatDateTime } from "../lib/ui";
@@ -122,6 +123,7 @@ export default function DeviceDrawer({
               occur between updates. The latch position is unverified.
             </p>
           </section>
+          <FirmwarePanel id={device.id} revision={device} disconnected={disconnected} />
           <section className={styles.panel}>
             <h3>Supervised unlock test</h3>
             {device.online && device.unlock.allowed && !disconnected ? (

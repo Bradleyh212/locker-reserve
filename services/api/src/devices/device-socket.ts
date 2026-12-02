@@ -13,6 +13,9 @@ export class DeviceSocket implements OnModuleDestroy {
   private readonly attached = new Set<Server>();
   private pending = 0;
   constructor(private readonly devices: DevicesService, private readonly feed: CommitFeed) {}
+  isConnected(id: string) {
+    return this.sessions.get(id)?.readyState === WebSocket.OPEN;
+  }
   private wake = (id: string) => {
     const socket = this.sessions.get(id);
     if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 1024) socket.send('wake');

@@ -1,3 +1,4 @@
+import { FirmwareManagementController } from './firmware-management.controller';
 import { AdminEventsController } from './admin-events.controller';
 import { CommitFeed } from './commit-feed';
 import { DeviceSocket } from './device-socket';
@@ -17,6 +18,7 @@ import { FirmwareService } from './firmware.service';
   exports: [DevicesService],
   controllers: [
     AdminEventsController,
+    FirmwareManagementController,
     AdminDevicesController,
     DeviceController,
     AdminFirmwareReleasesController,

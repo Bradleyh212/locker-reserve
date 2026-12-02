@@ -380,7 +380,8 @@ export class FirmwareService {
       const currentRelease = await tx.firmwareRelease.findFirst({
         where: { deviceId, version: device.firmwareVersion },
       });
-      if (currentRelease && release.buildNumber <= currentRelease.buildNumber)
+      const installedBuild = /^ota-(?:dashboard-)?([1-9]\d*)-[0-9a-f]{12}$/.exec(device.firmwareVersion);
+      if (!installedBuild || release.buildNumber <= Math.max(Number(installedBuild[1]), currentRelease?.buildNumber ?? 0))
         throw new ConflictException('Firmware build must increase');
 
       const command = await tx.deviceCommand.findFirst({
