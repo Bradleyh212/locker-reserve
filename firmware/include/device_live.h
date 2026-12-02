@@ -9,6 +9,7 @@
 // the command loop consumes a hint and still runs every existing HTTPS check.
 namespace locker::live {
 inline std::atomic<bool> connected{false}, wake{false};
+inline std::atomic<unsigned> workerStackFree{0};
 inline QueueHandle_t edges = nullptr;
 inline DoorSensor (*snapshot)() = nullptr;
 inline const char* boot = nullptr;
@@ -55,6 +56,7 @@ inline void worker(void*) {
         uint32_t started = millis(), lastRead = started;
         bool ok = sendSample(ws, snapshot());
         while (ok && WiFi.status() == WL_CONNECTED && millis() - lastRead < 35000) {
+          workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
           DoorSensor sample;
           if (xQueueReceive(edges, &sample, 0) == pdTRUE) ok = sendSample(ws, sample);
           int ready = esp_transport_poll_read(ws, 20);
@@ -85,6 +87,8 @@ inline void start(DoorSensor (*read)(), const char* bootId) {
   snapshot = read;
   boot = bootId;
   edges = xQueueCreate(16, sizeof(DoorSensor));
-  if (edges) xTaskCreate(worker, "device-wss", 8192, nullptr, 1, nullptr);
+  if (!edges || xTaskCreate(worker, "device-wss", 8192, nullptr, 1, nullptr) != pdPASS) {
+    Serial.println("WSS worker unavailable; HTTPS polling");
+  }
 }
 }

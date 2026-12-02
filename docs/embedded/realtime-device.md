@@ -13,3 +13,9 @@ Use a spare non-actuating board and disconnected load for hardware validation. C
 After the OTA route baseline is present, use `sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py proxy-wss-apply` for the reviewed WSS route and `proxy-wss-recover` to restore the exact former Caddyfile. Expect a brief proxy interruption.
 
 After supervised validation, retain WSS and SSE in the [persistent staging configuration](../staging-cd.md#persistent-staging-wss-and-sse).
+
+## Protected-main dashboard pilot
+
+The dashboard-family wireless build includes WSS. The USB baseline and the standard non-actuating family retain their prior defaults. A PR build is a size and protocol fixture; only reviewed main images are distribution candidates. With the coil supply disconnected, compare command polling and reed observations under concurrent WSS and HTTPS. Capture the minimum free heap, largest free block and both task stack watermarks during handshakes, idle operation, retry storms and OTA download. Static image fit cannot establish runtime headroom. Reject the pilot on allocation failures, dropped heartbeats, watchdog resets or shrinking stack margin across retries.
+
+For supervised rollback acceptance use a previously confirmed slot, verified recovery cable, private recovery artifacts, disconnected load and an empty command queue. Approve a compatible newer image while the network is healthy. Once the candidate has completed download and rebooted into PENDING_VERIFY, withhold network access before its first accepted heartbeat. Observe the 60-second health deadline and IDF rollback, reconnect, verify the previous validated version, journal, fresh reed state, inactive output and terminal FAILED / ROLLED_BACK. Record both slot states. If the timing cannot be controlled, defer to a spare board. No unlock command is needed.
