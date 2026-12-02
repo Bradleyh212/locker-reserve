@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/ota-wss-pilot, codex/ota-release-publication]
   push:
     branches: [main]
   workflow_dispatch:
@@ -122,6 +122,9 @@ jobs:
 
   firmware:
     name: firmware
+    outputs:
+      dashboard: ${{ steps.dashboard.outputs.artifact-id }}
+      standard: ${{ steps.standard.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -170,7 +173,8 @@ jobs:
               if b"/v1/device/commands/next" not in data or b"LR_USB_PRIVATE" in data:
                   raise SystemExit(f"Invalid public polling fallback in {image.name}")
       - name: Retain dashboard application from protected main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: dashboard
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: locker-esp32-dashboard-${{ github.sha }}-${{ github.run_attempt }}
@@ -178,7 +182,8 @@ jobs:
           retention-days: 30
           if-no-files-found: error
       - name: Retain application from protected main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: standard
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: locker-esp32-${{ github.sha }}-${{ github.run_attempt }}
@@ -251,4 +256,6 @@ jobs:
       STAGING_SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
       STAGING_KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
     with:
+      dashboard: ${{ needs.firmware.outputs.dashboard }}
+      standard: ${{ needs.firmware.outputs.standard }}
       manual: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_staging }}

@@ -37,6 +37,18 @@ for context in api web; do
   test ! -e "$tmp/visible-$context/.env"
   test ! -e "$tmp/visible-$context/.env.local"
 done
+if [ "$mode" = publish ]; then
+  for family in dashboard standard; do
+    prefix_name=ota
+    [ "$family" != dashboard ] || prefix_name=ota-dashboard
+    name="$prefix_name-${GITHUB_RUN_NUMBER:?}-$(printf %.12s "$sha").bin"
+    input="${RUNNER_TEMP:?}/public-firmware/$family"
+    target="$tmp/services/api/public-firmware/$family"
+    mkdir -p "$target"
+    cp "$input/$name" "$input/SHA256SUMS" "$target/"
+    test "$(cat "$target/SHA256SUMS")" = "$(cd "$target" && sha256sum "$name")"
+  done
+fi
 for svc in api web migrate; do
   context=api; target=runner
   case "$svc" in web) context=web;; migrate) target=migrator;; esac
