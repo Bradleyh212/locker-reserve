@@ -79,16 +79,8 @@ The generic image contains the fixed staging origin and verified public CA roots
 ## First supervised USB and OTA test
 
 1. Disconnect solenoid power. Identify the board and serial port physically. Confirm a classic ESP32 with 4 MB flash, the pinned core and default dual-OTA layout. Record the current build, command journal status, last heartbeat and stable reed transitions. Resolve outstanding or unknown commands using the existing procedure. Retain the previous private USB build and a tested recovery cable. Inspect the existing partition table before USB flashing; stop on an incompatible NVS layout to avoid losing the journal. Do not erase flash.
-2. On the trusted Mac compile a **private build 1** using the existing protected cloud profile. Use a new directory under .device-local and restrict access. The build script validates the emitted partition map, which has otadata at 0xe000 and two 0x140000-byte app slots at 0x10000 and 0x150000. It never uploads. Then, only with the hardware owner's approval and the verified PORT, use Arduino CLI's normal serial upload for the bootloader, table and app:
-
-   ```sh
-   umask 077
-   USB_DIR="$PWD/.device-local/ota-usb-v1"
-   python3 scripts/ota-build.py --build 1 --usb-profile .device-local/cloud/profile.json --output "$USB_DIR"
-   arduino-cli upload --fqbn esp32:esp32:esp32 --port "$PORT" --input-dir "$USB_DIR" firmware/src
-   ```
-
-3. Allow baseline enrolment/reboot and check Wi-Fi, time sync, accepted heartbeat, fresh reed OPEN/CLOSED and non-actuating status. A provisioned identity mismatch requires operator recovery. Keep power stable. Use an allowlisted workstation and an existing authenticated administrator cookie jar stored privately. For the approved test only, open the window from the administrator shell:
+2. Build and enroll the private baseline using the [guarded USB enrollment and recovery procedure](ota-usb-enrollment.md). It compares the installed rollback bootloader and partition table, writes the application and installs a single NEW trial entry while preserving NVS.
+3. Require a validated baseline, an accepted heartbeat and a second successful boot before wireless approval. Keep power stable. Use an allowlisted workstation and an existing authenticated administrator cookie jar stored privately. For the approved test only, open the window from the administrator shell:
 
    ```sh
    sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py open
@@ -128,7 +120,7 @@ The working staging USB test firmware is OTA-off. Leave it installed until a sep
    python3 scripts/ota-build.py --dashboard --build 1 --usb-profile "$PROFILE" --output "$NEW_PRIVATE_DIR"
    ```
 
-   Follow the partition readback and byte comparison in [the USB runbook](staging-usb-unlock.md) with this output directory. Stop on mismatch. Use the guarded, erase-disabled USB upload only with separate hardware authorization. Confirm registration, healthy heartbeat, completed bootstrap validation, unchanged journal and `ota-dashboard-1-…` with a 5000 ms device maximum.
+   Use the [OTA-specific trial metadata and readback procedure](ota-usb-enrollment.md) with this directory. The generic Arduino upload installs different metadata. Confirm registration, healthy heartbeat, completed bootstrap validation, unchanged journal and `ota-dashboard-1-…` with a 5000 ms device maximum.
 3. For each update use the 30-day **locker-esp32-dashboard** artifact from a successful protected-main push. Verify the checksum and provenance, publish its application to this device, then open the maintenance window. Check inactive output, zero effective API pulse ceilings and no unresolved commands. Approve the device-specific release using the authenticated API as above. The board retains its dashboard capability while the server suspends unlocking for maintenance.
 4. Observe verification, reboot, healthy heartbeat and the terminal UPDATED result naming the expected dashboard version. Verify both reed states, original device identity and journal continuity. Close the window and verify OTA off, administrator 5000, customer zero. Inspect dashboard eligibility without submitting a pulse. If the trial fails, confirm the previous version and terminal rollback report; if network or boot recovery fails, keep the coil disconnected and recover via the previous USB image without erasing NVS. A bench rehearsal with lost power/network and a failed trial on a spare board is still required.
 

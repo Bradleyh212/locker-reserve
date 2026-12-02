@@ -38,3 +38,7 @@ compiler=${CXX:-c++}
 "$compiler" -std=c++17 -Wall -Wextra -Werror -pedantic -I"$firmware_dir/include" \
   "$firmware_dir/test/live_poll_test.cpp" -o "$firmware_dir/build/live-poll-tests"
 "$firmware_dir/build/live-poll-tests"
+
+"$compiler" -std=c++17 -Wall -Wextra -Werror -pedantic -I"$firmware_dir/include" \
+  "$firmware_dir/test/ota_enrollment_test.cpp" -o "$firmware_dir/build/ota-enrollment-tests"
+"$firmware_dir/build/ota-enrollment-tests"

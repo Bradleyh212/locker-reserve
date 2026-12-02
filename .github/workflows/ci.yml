@@ -146,6 +146,8 @@ jobs:
           arduino-cli core install "esp32:esp32@$ARDUINO_CORE_VERSION" --additional-urls "$ARDUINO_INDEX_URL"
       - name: Compile main firmware and diagnostics without private config
         run: python3 scripts/ci-firmware.py
+      - name: Verify USB enrollment with a private-profile fixture
+        run: BUILD_OTA_USB_FIXTURE=1 python3 scripts/test-ota-bootstrap.py
       - name: Build and verify the credential-free OTA application
         run: |
           python3 scripts/ota-build.py --build "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/ota"

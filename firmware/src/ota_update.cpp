@@ -9,6 +9,10 @@
 #include <cstring>
 #include <cstdio>
 #include <esp_ota_ops.h>
+#include <esp_app_desc.h>
+#include <esp_flash_partitions.h>
+#include <esp_rom_crc.h>
+#include "../include/ota_enrollment.h"
 #include <mbedtls/sha256.h>
 #include <time.h>
 
@@ -33,7 +37,7 @@ constexpr uint32_t kReadTimeoutMs = 15000;
 constexpr time_t kTrustedTimeEpoch = 1767225600;
 
 OtaDependencies deps{};
-bool initialized = false;
+bool validated = false;
 bool healthGate = false;
 
 uint32_t healthStarted = 0;
@@ -191,10 +195,51 @@ bool getManifest(String& response, locker::FirmwareManifest& manifest,
   return valid;
 }
 
+const char* receiptKey(const esp_partition_t* p) {
+  return p->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 ? "otaGood0" : "otaGood1";
+}
+
+locker::enrollment::Decision bootDecision() {
+  using namespace locker::enrollment;
+  const auto* running = esp_ota_get_running_partition();
+  const auto* data = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, nullptr);
+  if (!running || !data || data->size != 8192 || esp_ota_get_app_partition_count() != 2)
+    return Decision::Block;
+  Entry entries[2]{};
+  for (unsigned i = 0; i < 2; ++i) {
+    esp_ota_select_entry_t e;
+    const auto err = esp_partition_read(data, i * 4096, &e, sizeof(e));
+    if (err != ESP_OK) {
+      Serial.printf("OTA metadata read %u: %s\n", i, esp_err_to_name(err));
+      return Decision::Block;
+    }
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&e);
+    bool erased = true;
+    for (size_t j = 0; j < sizeof(e); ++j) erased &= bytes[j] == 0xff;
+    entries[i] = {e.ota_seq, e.ota_state, erased,
+                  esp_rom_crc32_le(UINT32_MAX, bytes, sizeof(e.ota_seq)) == e.crc};
+    Serial.printf("OTA entry %u seq=%lu state=0x%08lx crc=%s\n", i,
+                  (unsigned long)e.ota_seq, (unsigned long)e.ota_state, entries[i].crcOk ? "ok" : "absent/bad");
+  }
+  esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+  const auto err = esp_ota_get_state_partition(running, &state);
+  Serial.printf("OTA running=%s state=0x%08lx lookup=%s\n", running->label,
+                (unsigned long)state, esp_err_to_name(err));
+  if (err != ESP_OK) return Decision::Block;
+  uint8_t receipt[32];
+  const char* key = receiptKey(running);
+  const bool proven = deps.preferences && deps.preferences->getBytesLength(key) == sizeof(receipt) &&
+      deps.preferences->getBytes(key, receipt, sizeof(receipt)) == sizeof(receipt) &&
+      memcmp(receipt, esp_app_get_description()->app_elf_sha256, sizeof(receipt)) == 0;
+  return decide(entries, running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN, state, proven);
+}
+
 void rollbackAndReboot() {
-  Serial.println("OTA health check failed; rolling back");
-  esp_ota_mark_app_invalid_rollback_and_reboot();
-  ESP.restart();
+  healthGate = false;
+  validated = false;
+  // IDF reboots on success. A first USB trial may have no rollback target.
+  const auto err = esp_ota_mark_app_invalid_rollback_and_reboot();
+  Serial.printf("OTA rollback returned %s; inhibited until USB recovery\n", esp_err_to_name(err));
 }
 
 void checkHealth() {
@@ -353,28 +398,29 @@ void otaBegin(const OtaDependencies& dependencies, bool storageReady,
   return;
 #else
   deps = dependencies;
-  initialized = true;
-  Record record;
-  esp_ota_img_states_t imageState = ESP_OTA_IMG_UNDEFINED;
-  const bool hasImageState = esp_ota_get_state_partition(
-      esp_ota_get_running_partition(), &imageState) == ESP_OK;
-  const bool pendingVerify = hasImageState && imageState == ESP_OTA_IMG_PENDING_VERIFY;
+  validated = false;
+  const auto decision = bootDecision();
+  if (!storageReady || !deps.preferences) {
+    Serial.println("OTA storage unavailable; inhibited");
+    if (decision == locker::enrollment::Decision::Trial) rollbackAndReboot();
+    return;
+  }
+  if (decision == locker::enrollment::Decision::Block) {
+    Serial.println("OTA enrollment blocked; inspect USB installation");
+    return;
+  }
+  const bool pendingVerify = decision == locker::enrollment::Decision::Trial;
+  validated = !pendingVerify;
+  Serial.println(pendingVerify ? "OTA trial: checking boot health" : "OTA validated baseline");
 #ifdef OTA_USB_PROFILE
-  // A blank otadata partition may boot slot 0 without a valid rollback entry.
-  // Enrol the USB baseline through the bootloader's normal trial/valid cycle.
-  if (storageReady && !deps.preferences->isKey("ota")) {
-    if (!hasImageState || imageState == ESP_OTA_IMG_UNDEFINED) {
-      if (esp_ota_set_boot_partition(esp_ota_get_running_partition()) == ESP_OK) ESP.restart();
-      return;
-    }
-    if (pendingVerify) {
-      healthGate = true;
-      healthStarted = deps.millisNow();
-      return;
-    }
+  if (pendingVerify && !deps.preferences->isKey("ota")) {
+    healthGate = true;
+    healthStarted = deps.millisNow();
+    return;
   }
 #endif
-  if (!storageReady || !loadRecord(record)) {
+  Record record;
+  if (!loadRecord(record)) {
     if (pendingVerify) rollbackAndReboot();
     return;
   }
@@ -389,7 +435,7 @@ void otaBegin(const OtaDependencies& dependencies, bool storageReady,
       healthGate = true;
       healthStarted = deps.millisNow ? deps.millisNow() : millis();
 
-    } else if (hasImageState && imageState == ESP_OTA_IMG_VALID) {
+    } else if (validated) {
       setPending(record, "UPDATED", "");
     }
   }
@@ -404,8 +450,7 @@ void otaPoll(bool storageReady, bool pendingCommandReport,
   (void)storageReady; (void)pendingCommandReport; (void)wifiConnected; (void)timeSynced;
   return;
 #else
-  if (!initialized || healthGate) return;
-  checkHealth();
+  if (!validated || healthGate || !storageReady) return;
   Record pending;
   if (storageReady && loadRecord(pending) &&
       pending.state == locker::OtaRecordState::ResultPending) {
@@ -456,11 +501,26 @@ void otaMarkHealthy(bool heartbeatAccepted, bool storageReady,
   const uint32_t elapsed = (deps.millisNow ? deps.millisNow() : millis()) - healthStarted;
   const auto state = locker::healthGate(elapsed, flags);
   if (state == locker::HealthState::Healthy) {
-    if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
+    const auto* running = esp_ota_get_running_partition();
+    if (!running || deps.preferences->putBytes(receiptKey(running),
+          esp_app_get_description()->app_elf_sha256, 32) != 32) {
+      Serial.println("OTA health receipt write failed");
+      rollbackAndReboot();
+      return;
+    }
+    const auto err = esp_ota_mark_app_valid_cancel_rollback();
+    Serial.printf("OTA mark valid: %s\n", esp_err_to_name(err));
+    if (err != ESP_OK) {
       rollbackAndReboot();
       return;
     }
     healthGate = false;
+    validated = bootDecision() == locker::enrollment::Decision::Ready;
+    if (!validated) {
+      Serial.println("OTA validation readback failed; inhibited");
+      return;
+    }
+    Serial.println("OTA validated baseline");
     Record record;
     if (loadRecord(record) && setPending(record, "UPDATED", "")) {
       reportPending(record);
@@ -479,7 +539,7 @@ bool otaHealthGateOpen() {
 #if !OTA_ENABLED
   return false;
 #else
-  return healthGate;
+  return !validated;
 #endif
 }
 

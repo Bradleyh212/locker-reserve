@@ -370,7 +370,7 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   cJSON_AddNumberToObject(
     b,
     "maxPulseMs",
-    MAX_PULSE_MS
+    otaHealthGateOpen() ? 0 : MAX_PULSE_MS
   );
 
   cJSON* health = cJSON_AddObjectToObject(b, "diagnostics");
@@ -715,8 +715,10 @@ void begin() {
 #if OTA_ENABLED
   if (!locker::identity::load()) {
     Serial.println("OTA profile missing or invalid; USB provisioning required");
-    // A pending trial must reboot so the bootloader can restore the previous slot.
-    ESP.restart();
+    // Request rollback only for an unambiguous pending trial. If IDF
+    // cannot restore another slot, park with GPIO LOW for USB recovery.
+    otaBegin({}, false, false, false);
+    for (;;) delay(1000);
   }
   Serial.println(OTA_IMAGE_MARKER);
 #endif
