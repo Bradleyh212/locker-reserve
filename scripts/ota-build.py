@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import zlib
 
 spec = importlib.util.spec_from_file_location('cloud', Path(__file__).with_name('firmware-cloud.py'))
 cloud = importlib.util.module_from_spec(spec)
@@ -48,14 +49,32 @@ def header(build, sha, profile, dashboard=False):
 '''
 
 
+# All three loadable segments of this emitted classic ESP32 image were matched
+# to the pinned bootloader_qio_80m.elf. See the disassembly audit in the runbook.
+ROLLBACK_BOOTLOADER_SHA256 = '47bbbfca119fe87190f63a67af9d85adff6433bcf3812ec92a9b9c9416a53ad1'
+
+
+def usb_trial_metadata():
+    # IDF stores two little-endian entries one flash sector apart. The CRC
+    # covers only ota_seq; leave the entire second sector erased.
+    data = bytearray(b'\xff' * 8192)
+    seq = struct.pack('<I', 1)
+    data[:4] = seq
+    struct.pack_into('<II', data, 24, 0, zlib.crc32(seq, 0xffffffff))
+    return bytes(data)
+
+
 def validate(directory):
+    bootloader = (directory / 'src.ino.bootloader.bin').read_bytes()
+    if hashlib.sha256(bootloader).hexdigest() != ROLLBACK_BOOTLOADER_SHA256:
+        raise ValueError('Unreviewed emitted bootloader; rollback capability not established')
     raw = (directory / 'src.ino.partitions.bin').read_bytes()
     slots = {}
     for magic, kind, sub, offset, size in struct.iter_unpack('<HBBII20x', raw):
         if magic == 0x50aa:
             slots[kind, sub] = (offset, size)
     if any(slots.get(key) != expected for key, expected in [
-        ((1, 0), (0xe000, 0x2000)), ((0, 16), (0x10000, 0x140000)),
+        ((1, 2), (0x9000, 0x5000)), ((1, 0), (0xe000, 0x2000)), ((0, 16), (0x10000, 0x140000)),
         ((0, 17), (0x150000, 0x140000))]):
         raise ValueError('Unexpected ESP32 OTA layout')
     image = (directory / 'src.ino.bin').read_bytes()
@@ -79,7 +98,10 @@ def main():
     if args.wss: config += "\n#define DEVICE_WSS_ENABLED 1\n"
     if args.usb_profile:
         cloud.build(config, args.output, 'arduino-cli')
+        # Arduino's full-flash image embeds the stock UNDEFINED metadata.
+        (args.output / 'src.ino.merged.bin').unlink(missing_ok=True)
         validate(args.output)
+        (args.output / 'usb-trial.otadata.bin').write_bytes(usb_trial_metadata())
         return
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp) / 'compile'
