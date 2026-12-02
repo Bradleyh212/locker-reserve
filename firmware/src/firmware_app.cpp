@@ -272,7 +272,10 @@ int request(
   }
 
   const char* operation = path == "/v1/device/heartbeat" ? "heartbeat" :
-    path == "/v1/device/commands/next" ? "poll" : "result";
+    path == "/v1/device/commands/next" ? "poll" :
+    path == "/v1/device/firmware/next" ? "ota-manifest" :
+    path.startsWith("/v1/device/firmware/updates/") ?
+      (path.endsWith("/progress") ? "ota-progress" : "ota-result") : "command-result";
   const uint32_t started = millis();
 
   if (!http.begin(client, url)) {
@@ -306,6 +309,13 @@ int request(
     response = http.getString();
   }
 
+#if DEVICE_WSS_ENABLED
+  if (locker::live::connected.load()) {
+    Serial.printf("Concurrent TLS heap_low_bytes=%u largest_free_bytes=%u loop_stack_low_bytes=%u wss_stack_low_bytes=%u\n",
+      ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), unsigned(uxTaskGetStackHighWaterMark(nullptr)),
+      locker::live::workerStackFree.load());
+  }
+#endif
   http.end();
   Serial.printf("HTTP %s status=%d duration_ms=%lu\n", operation, code,
                 static_cast<unsigned long>(millis() - started));

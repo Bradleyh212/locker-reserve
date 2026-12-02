@@ -154,7 +154,7 @@ jobs:
           (cd "$RUNNER_TEMP/ota" && sha256sum -c SHA256SUMS)
       - name: Build and verify dashboard-capable OTA application
         run: |
-          python3 scripts/ota-build.py --dashboard --build "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/ota-dashboard"
+          python3 scripts/ota-build.py --dashboard --wss --build "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/ota-dashboard"
           (cd "$RUNNER_TEMP/ota-dashboard" && sha256sum -c SHA256SUMS)
       - name: Retain dashboard application from protected main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
