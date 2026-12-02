@@ -891,3 +891,28 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   await expect(card(page).getByText('Closed', {exact:true})).toBeVisible();
   expect(state.posts).toEqual([]);
 });
+
+test("firmware installation needs an explicit compatible selection and audit reason", async ({page})=>{
+  await setup(page);
+  const approvals: unknown[]=[];
+  await page.route('**/firmware-management', route=>route.fulfill({json:{
+    installed:'ota-dashboard-75-8d25c7cf18f9',eligible:true,capable:true,transport:'WSS connected',open:true,control:true,transition:null,
+    releases:[{id:'reviewed',version:'ota-dashboard-76-aaaaaaaaaaaa'}],history:[]}}));
+  await page.route('**/firmware-updates',route=>{
+    approvals.push(route.request().postDataJSON());
+    return route.fulfill({status:202,json:{id:'fixture'}});
+  });
+  await page.goto('/lockers');
+  await manage(page).click();
+  const panel=page.getByRole('region',{name:'Firmware management'});
+  await expect(panel.getByText('WSS connected')).toBeVisible();
+  const approve=panel.getByRole('button',{name:'Approve installation'});
+  await expect(approve).toBeDisabled();
+  await panel.getByLabel('Release',{exact:true}).selectOption('reviewed');
+  await expect(approve).toBeDisabled();
+  await panel.getByLabel('Audit reason').fill('Supervised fixture installation');
+  expect(approvals).toHaveLength(0);
+  await approve.click();
+  await expect(panel.getByRole('status')).toContainText('Waiting for the device');
+  expect(approvals).toEqual([{releaseId:'reviewed',reason:'Supervised fixture installation'}]);
+});

@@ -68,6 +68,21 @@ suite('device HTTP + PostgreSQL integration', () => {
     }
     expect(await db.deviceCommand.count({ where: { deviceId } })).toBe(0);
   });
+  it('guards window requests and serializes update approval during controller transitions', async () => {
+    const path = '/v1/admin/devices/' + deviceId;
+    await request(app.getHttpServer()).get(path + '/firmware-management').expect(401);
+    await request(app.getHttpServer()).get(path + '/firmware-management').set('Cookie', cookie).expect(200);
+    await request(app.getHttpServer()).post(path + '/firmware-window').set('Cookie', cookie)
+      .set('Origin','https://unexpected.invalid').send({operation:'open',reason:'Integration fixture'}).expect(403);
+    const id = randomUUID();
+    await db.otaWindowRequest.create({data:{id,operation:'open',actor:'fixture',revision:'a'.repeat(40),reason:'Isolated test'}});
+    try {
+      await expect(db.firmwareUpdate.create({data:{deviceId,releaseId:randomUUID(),requestedBy:'fixture',
+        reason:'Race fixture',expiresAt:new Date(Date.now()+30000)}})).rejects.toThrow('maintenance transition');
+    } finally {
+      await db.otaWindowRequest.delete({where:{id}});
+    }
+  });
   afterAll(async () => {
     if (db) {
       await db.deviceCommand.deleteMany({ where: { deviceId } });
