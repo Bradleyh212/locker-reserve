@@ -1,4 +1,4 @@
-import { createServer } from 'node:https';
+import { createServer, get } from 'node:https';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,10 +42,24 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
     const replaced = once(a, 'close');
     const again = open('a');
     await Promise.all([replaced, once(again, 'message')]);
-    const ack = once(again, 'message');
-    again.send(JSON.stringify({ state: 'OPEN' }));
-    expect(String((await ack)[0])).toBe('observed');
-    expect(observeDoor).toHaveBeenCalledWith('a', 'fixture', { state: 'OPEN' });
+    // Hold the concurrent command response until the reed observation is acknowledged.
+    const received = once(server, 'request');
+    const pending = get(url.replace('wss:', 'https:').replace('/live', '/commands/next'),
+      { ca, headers: { Authorization: 'Bearer a' }, agent: false });
+    const completed = once(pending, 'response');
+    const [, response] = await received;
+    try {
+      const sample = { boot: 'fixture-boot', at: Date.now(), state: 'OPEN' };
+      const ack = once(again, 'message');
+      again.send(JSON.stringify(sample));
+      expect(String((await ack)[0])).toBe('observed');
+      expect(observeDoor).toHaveBeenCalledWith('a', 'fixture', sample);
+      expect(response.writableEnded).toBe(false);
+    } finally {
+      response.writeHead(204).end();
+      const [reply] = await completed;
+      reply.resume();
+    }
     expect(other).not.toHaveBeenCalled();
   } finally {
     rmSync(dir,{ recursive: true });
