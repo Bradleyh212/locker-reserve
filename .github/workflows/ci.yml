@@ -156,6 +156,19 @@ jobs:
         run: |
           python3 scripts/ota-build.py --dashboard --wss --build "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/ota-dashboard"
           (cd "$RUNNER_TEMP/ota-dashboard" && sha256sum -c SHA256SUMS)
+      - name: Check transport selection in the compiled public applications
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          for directory, expect_wss in (("ota", False), ("ota-dashboard", True)):
+              image, = (root / directory).glob("*.bin")
+              data = image.read_bytes()
+              if (b"/v1/device/live" in data) != expect_wss:
+                  raise SystemExit(f"Unexpected WSS profile in {image.name}")
+              if b"/v1/device/commands/next" not in data or b"LR_USB_PRIVATE" in data:
+                  raise SystemExit(f"Invalid public polling fallback in {image.name}")
       - name: Retain dashboard application from protected main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
