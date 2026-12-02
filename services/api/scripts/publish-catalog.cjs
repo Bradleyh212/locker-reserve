@@ -1,5 +1,5 @@
 // Only invoked by the local controller using the digest-pinned release migrator.
-const { PrismaClient } = require('@prisma/client');
+
 const { execFileSync } = require('node:child_process');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -35,6 +35,7 @@ async function publish(db, sha) {
   }
 }
 if (require.main === module) {
+  const { PrismaClient } = require('@prisma/client');
   const db = new PrismaClient();
   publish(db, process.argv[2]).catch(() => { console.error('Firmware catalog publication failed'); process.exitCode=1; })
     .finally(() => db.$disconnect());
