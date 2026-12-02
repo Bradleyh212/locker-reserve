@@ -19,10 +19,10 @@ function candidate(directory, family, sha) {
       createHash('sha256').update(bytes).digest('hex') !== match[1]) throw Error('Invalid public application');
   return { file, hash: match[1], build: Number(version[2]) };
 }
-async function publish(db, sha) {
+async function publish(db, sha, directory = '/app/public-firmware') {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw Error('Invalid release SHA');
   const images = Object.fromEntries(['standard','dashboard'].map(family =>
-    [family, candidate(join('/app/public-firmware', family), family, sha)]));
+    [family, candidate(join(directory, family), family, sha)]));
   if (images.standard.build !== images.dashboard.build) throw Error('Mixed firmware builds');
   for (const device of await db.lockerDevice.findMany({where:{enabled:true},select:{id:true,firmwareVersion:true}})) {
     const installed = parse(device.firmwareVersion);
@@ -40,4 +40,4 @@ if (require.main === module) {
   publish(db, process.argv[2]).catch(() => { console.error('Firmware catalog publication failed'); process.exitCode=1; })
     .finally(() => db.$disconnect());
 }
-module.exports = { candidate, parse };
+module.exports = { candidate, publish };

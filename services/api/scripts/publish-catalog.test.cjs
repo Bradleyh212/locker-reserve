@@ -17,3 +17,42 @@ test('publication binds the image to the protected revision, digest, descriptor 
   b[0]=0;save();assert.throws(()=>candidate(dir,'dashboard',sha));
   b[0]=233;b.write('LR_USB_PRIVATE',410);save();assert.throws(()=>candidate(dir,'dashboard',sha));
 });
+
+test('repeat publication registers one compatible release per enrolled fixture and never approves an update',
+  {skip:process.env.RUN_DEVICE_DB_TESTS!=='1'}, async t=>{
+    const url=new URL(process.env.DATABASE_URL);
+    assert.equal(url.hostname,'127.0.0.1');assert.equal(url.pathname,'/locker_ci');
+    const {PrismaClient}=require('@prisma/client');
+    const {publish}=require('./publish-catalog.cjs');
+    const db=new PrismaClient(), sha='a'.repeat(40), dir=fs.mkdtempSync(join(tmpdir(),'catalog-db-'));
+    const devices=[],lockers=[];
+    const token=require('node:crypto').randomUUID();
+    const old=process.env.FIRMWARE_RELEASE_DIR;
+    process.env.FIRMWARE_RELEASE_DIR=join(dir,'store');
+    t.after(async()=>{
+      try {
+        await db.firmwareRelease.deleteMany({where:{deviceId:{in:devices}}});
+        await db.lockerDevice.deleteMany({where:{id:{in:devices}}});
+        await db.locker.deleteMany({where:{id:{in:lockers}}});
+      } finally {await db.$disconnect();fs.rmSync(dir,{recursive:true,force:true});
+        if(old===undefined)delete process.env.FIRMWARE_RELEASE_DIR;else process.env.FIRMWARE_RELEASE_DIR=old;}
+    });
+    // Reject a shared database before the bulk publisher enumerates any targets.
+    assert.equal(await db.lockerDevice.count(),0);
+    for(const family of ['standard','dashboard','legacy']){
+      const id=token+'-'+family, prefix=family==='dashboard'?'ota-dashboard':'ota';
+      const locker=await db.locker.create({data:{code:id,location:'publication fixture'}});lockers.push(locker.id);
+      await db.lockerDevice.create({data:{id,lockerId:locker.id,tokenHash:createHash('sha256').update(id).digest('hex'),
+        firmwareVersion:family==='legacy'?'usb-test':prefix+'-1-'+sha.slice(0,12)}});devices.push(id);
+      if(family==='legacy')continue;
+      const version=prefix+'-2-'+sha.slice(0,12), blob=Buffer.alloc(512),folder=join(dir,family);
+      fs.mkdirSync(folder);blob[0]=233;blob.writeUInt32LE(0xabcd5432,32);
+      blob.write('LR_OTA_APP:'+version+':2:\0',300);fs.writeFileSync(join(folder,version+'.bin'),blob);
+      fs.writeFileSync(join(folder,'SHA256SUMS'),createHash('sha256').update(blob).digest('hex')+'  '+version+'.bin\n');
+    }
+    await publish(db,sha,dir);await publish(db,sha,dir);
+    const records=await db.firmwareRelease.findMany({where:{deviceId:{in:devices}}});
+    assert.equal(records.length,2);
+    for(const r of records)assert.equal(r.version.startsWith('ota-dashboard-'),r.deviceId.endsWith('-dashboard'));
+    assert.equal(await db.firmwareUpdate.count({where:{deviceId:{in:devices}}}),0);
+});
