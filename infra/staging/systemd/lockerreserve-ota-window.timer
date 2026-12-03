@@ -1,0 +1,8 @@
+[Unit]
+Description=Check supervised OTA window requests
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

@@ -52,6 +52,8 @@ services:
     build: { context: ../../services/api, target: runner }
     environment:
       STAGING_CONFIG_FILE: /run/secrets/api_config
+      OTA_CONTROLLER_REVISION: "${RELEASE_ID:?set RELEASE_ID}"
+      OTA_WINDOW_CONTROL: "${OTA_WINDOW_CONTROL:-false}"
       ADMIN_SSE_ENABLED: "${ADMIN_SSE_ENABLED:-false}"
       DEVICE_WSS_ENABLED: "${DEVICE_WSS_ENABLED:-false}"
       OTA_ENABLED: ${OTA_ENABLED:-false}

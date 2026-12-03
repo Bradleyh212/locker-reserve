@@ -134,7 +134,7 @@ function Inventory() {
     <main className="page">
       <header className="page-header">
         <div>
-          <p className="eyebrow">Inventory &amp; hardware · {hardware.live ? "Live updates" : "Periodic updates"}</p>
+          <p className="eyebrow">Inventory &amp; hardware · {hardware.live ? "Live updates" : hardware.reconnecting ? "Reconnecting" : "Periodic updates"}</p>
           <h1 id="lockers-title" tabIndex={-1} className="page-title">
             Lockers
           </h1>
