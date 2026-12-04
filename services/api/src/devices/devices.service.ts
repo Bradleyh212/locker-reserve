@@ -13,7 +13,7 @@ import {
   unresolvedCommand,
 } from './command-reconciliation';
 import { DeviceReliabilityService } from './device-reliability.service';
-import { freshnessMs, isFresh, parseDiagnostics } from './device-health';
+import { freshnessMs, isFresh, isDoorObservation, inObservationWindow, parseDiagnostics } from './device-health';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const HARD_MAX_PULSE_MS = 5000;
@@ -73,6 +73,7 @@ export class DevicesService {
         lockerId: true,
         enabled: true,
         lastSeen: true,
+        doorObservedAt: true,
         doorState: true,
         outputState: true,
         firmwareVersion: true,
@@ -99,6 +100,8 @@ export class DevicesService {
       serverLimit <= HARD_MAX_PULSE_MS;
     return devices.map((d) => {
       const online = isFresh(d.lastSeen, now);
+      const doorStamp = d.doorObservedAt ?? d.lastSeen; // Unstamped legacy heartbeats report both together.
+      const doorFresh = isFresh(doorStamp, now);
       const latest = d.commands[0];
       const review = d.commandReconciliations[0];
       const waitingForHeartbeat =
@@ -110,7 +113,7 @@ export class DevicesService {
           ? 'Locker inactive'
           : !online
             ? 'Device offline; waiting for heartbeat'
-            : d.doorState !== 'CLOSED'
+            : !doorFresh || d.doorState !== 'CLOSED'
               ? 'Door must have a recent CLOSED observation'
               : !configured
                 ? 'Physical activation disabled on server'
@@ -130,6 +133,9 @@ export class DevicesService {
         ...device,
         unresolvedCommandCount: _count.commands,
         online,
+        doorFresh,
+        snapshotAtMs: now,
+        freshnessMs: freshnessMs(),
         unlock: {
           allowed: blockedReason === null,
           blockedReason,
@@ -148,13 +154,11 @@ export class DevicesService {
 
   // A reed report cannot refresh presence, change capability or acknowledge a command.
   async observeDoor(id: string, tokenHash: string, data: any) {
-    if (!data || !['OPEN', 'CLOSED'].includes(data.state) ||
-        typeof data.boot !== 'string' || !/^[a-f0-9]{32}$/.test(data.boot) ||
-        !Number.isSafeInteger(data.at)) throw new BadRequestException();
+    if (!isDoorObservation(data)) throw new BadRequestException();
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
       const now = Date.now();
-      if (data.at > now + 2000 || data.at <= now - freshnessMs()) return false;
+      if (!inObservationWindow(data.at, now)) return false;
       const stamp = new Date(data.at);
       const updated = await tx.lockerDevice.updateMany({
         where: { id, enabled: true, tokenHash, health: { bootId: data.boot, offline: false },
@@ -192,36 +196,37 @@ export class DevicesService {
       if (
         stamped &&
         (!Number.isSafeInteger(sampled) ||
-          sampled > receivedAt + 2000 ||
-          sampled <= receivedAt - freshnessMs())
+          !inObservationWindow(sampled, receivedAt))
       ) {
         throw new BadRequestException(
           'Door observation timestamp outside freshness window',
         );
       }
       const observed = stamped ? new Date(sampled) : null;
-      if (
-        device.doorObservedAt &&
-        (!observed || observed <= device.doorObservedAt)
-      )
+      // The persisted heartbeat clock orders health independently of the reed clock.
+      // At rollout lastSeen is the previous heartbeat's conservative lower bound.
+      const priorHeartbeat = device.heartbeatObservedAt ?? device.lastSeen;
+      if ((!observed && device.doorObservedAt) ||
+          (observed && priorHeartbeat && observed <= priorHeartbeat))
         return { accepted: false, ignored: true };
-      if (!(await this.reliability.heartbeat(tx, device, diagnostics)))
+      const preserveDoor = !!(observed && device.doorObservedAt && observed <= device.doorObservedAt);
+      if (!(await this.reliability.heartbeat(tx, device, diagnostics, preserveDoor)))
         return { accepted: false, ignored: true };
       await tx.lockerDevice.update({
         where: { id },
         data: {
-          doorObservedAt: observed,
+          heartbeatObservedAt: observed,
+          ...(preserveDoor ? {} : { doorState: b.doorState, doorObservedAt: observed }),
           lastSeen: new Date(
             stamped ? Math.min(receivedAt, sampled) : receivedAt,
           ),
-          doorState: b.doorState,
           outputState: b.outputState,
           firmwareVersion: b.firmwareVersion,
           actuationEnabled: b.actuationEnabled,
           maxPulseMs: b.maxPulseMs,
         },
       });
-      return { accepted: true };
+      return preserveDoor ? { accepted: true, doorAccepted: false } : { accepted: true };
     });
   }
 
@@ -278,6 +283,7 @@ export class DevicesService {
     if (
       !d.lastSeen ||
       !isFresh(d.lastSeen) ||
+      !isFresh(d.doorObservedAt ?? d.lastSeen) ||
       d.outputState !== 'INACTIVE' ||
       d.doorState !== 'CLOSED'
     )
@@ -379,6 +385,7 @@ export class DevicesService {
         !d.actuationEnabled ||
         !d.lastSeen ||
         !isFresh(d.lastSeen) ||
+        !isFresh(d.doorObservedAt ?? d.lastSeen) ||
         d.doorState !== 'CLOSED' ||
         d.outputState !== 'INACTIVE'
       )
@@ -446,6 +453,7 @@ export class DevicesService {
                 lockerId: c.lockerId,
                 maxPulseMs: { gte: c.pulseMs },
                 doorState: 'CLOSED',
+                OR: [{ doorObservedAt: null }, { doorObservedAt: { gt: new Date(now - freshnessMs()), lte: new Date(now) } }],
                 outputState: 'INACTIVE',
                 lastSeen: {
                   gt: new Date(now - freshnessMs()),

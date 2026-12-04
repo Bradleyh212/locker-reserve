@@ -60,3 +60,15 @@ export function parseDiagnostics(value: unknown): Diagnostics | undefined {
     communicationFailures: d.communicationFailures,
   };
 }
+
+export type DoorObservation = { boot: string; at: number; state: 'OPEN' | 'CLOSED' };
+
+export function isDoorObservation(data: unknown): data is DoorObservation {
+  const sample = data as DoorObservation | null;
+  return !!sample && typeof sample.boot === 'string' && /^[a-f0-9]{32}$/.test(sample.boot) &&
+    Number.isSafeInteger(sample.at) && (sample.state === 'OPEN' || sample.state === 'CLOSED');
+}
+
+export function inObservationWindow(at: number, now = Date.now()) {
+  return at > now - freshnessMs() && at <= now + 2000;
+}

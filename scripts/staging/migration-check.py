@@ -23,7 +23,7 @@ run('exec','-T','db','createdb','-U','locker','staging_upgrade_fixture')
 source = root/'services/api/prisma'
 new_migration = '20261116000000_customer_command_access'
 migrations = sorted(p for p in (source/'migrations').iterdir() if p.is_dir())
-if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window']:
+if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window', '20261204000000_heartbeat_observation_time']:
     raise SystemExit('Review migration fixture baseline for changed history')
 with tempfile.TemporaryDirectory(prefix='staging-migrations-') as directory:
     target = Path(directory)
@@ -63,6 +63,8 @@ INSERT INTO "CustomerReservationAccess" ("reservationId","tokenHash","paymentInt
             raise SystemExit('Incremental migration changed fixture history')
     if json.loads(sql(snapshot)) != before:
         raise SystemExit('Migration altered fixture history or payment proof')
+    if sql("""SELECT COUNT(*) FROM "LockerDevice" WHERE id='upgrade-fixture' AND "heartbeatObservedAt" IS NULL;""") != '1':
+        raise SystemExit('Existing device acquired an invented heartbeat timestamp')
     if sql('SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;') != str(len(migrations)):
         raise SystemExit('Unexpected migration history')
     if sql('SELECT COUNT(*) FROM "DeviceCommand" WHERE "reservationId" IS NULL AND "requestKey" IS NULL;') != '1':

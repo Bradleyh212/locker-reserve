@@ -22,6 +22,10 @@ export type Device = {
   online: boolean;
   lastSeen: string | null;
   doorState: string;
+  doorObservedAt?: string | null;
+  doorFresh?: boolean;
+  snapshotAtMs?: number;
+  freshnessMs?: number;
   outputState: string;
   actuationEnabled: boolean;
   maxPulseMs: number;

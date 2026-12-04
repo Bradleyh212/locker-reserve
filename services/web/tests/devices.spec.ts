@@ -258,12 +258,35 @@ test("one poll updates card and open drawer; failure disables controls and readi
   expect(s.reads).toBe(before + 1);
   s.bad = true;
   await page.clock.fastForward(3001);
-  await expect(d.getByText("Unknown", { exact: true })).toHaveCount(3);
+  await expect(d.getByText("No fresh heartbeat")).toBeVisible();
+  await expect(d.getByText("Unknown", { exact: true })).toHaveCount(2);
   s.bad = false;
   s.devices[0].online = true;
   await page.clock.fastForward(3001);
   await expect(d.getByRole("spinbutton")).toBeVisible();
   expect(s.posts).toEqual([]);
+});
+
+test("keeps fresh readings through a browser failure and expires the door independently", async ({page}) => {
+  const stamp = Date.now();
+  const device = { ...fixture(1), snapshotAtMs: stamp, freshnessMs: 15000,
+    lastSeen: new Date(stamp).toISOString(), doorObservedAt: new Date(stamp - 9000).toISOString(), doorFresh: true };
+  const state = await setup(page, [device]);
+  await page.clock.install();
+  await page.goto("/lockers");
+  await manage(page).click();
+  const panel = page.getByRole("dialog");
+  await expect(panel.getByText("Closed", {exact:true})).toBeVisible();
+  state.bad = true;
+  await page.clock.fastForward(3100);
+  await expect(panel.getByText("Last reported closed", {exact:true})).toBeVisible();
+  await expect(panel.getByRole("spinbutton")).toHaveCount(0);
+  await page.clock.fastForward(3100);
+  await expect(panel.getByText("Last reported online", {exact:true})).toBeVisible();
+  await expect(panel.getByText("Unknown", {exact:true})).toHaveCount(1);
+  await page.clock.fastForward(9500);
+  await expect(panel.getByText("No fresh heartbeat")).toBeVisible();
+  expect(state.posts).toEqual([]);
 });
 
 test("distinguishes empty and failed inventory", async ({ page }) => {
@@ -890,6 +913,13 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   if (process.env.RUN_REALTIME_BENCH === "1") console.log("Browser fixture SSE receipt to rendered door (ms)", renderMs);
   await expect(card(page).getByText('Open', {exact:true})).toBeVisible();
   expect(state.reads).toBe(reads + 1);
+  // SSE can stay healthy while the snapshot GET fails. Reconcile via the
+  // short retry interval even if the server sends no further invalidation.
+  state.bad = true;
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'devices'})));
+  await expect(card(page).getByText('Last reported open', {exact:true})).toBeVisible();
+  state.bad = false;
+  await expect(card(page).getByText('Open', {exact:true})).toBeVisible({ timeout: 5500 });
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-offline',{detail:0})));
   await expect(page.getByText(/Reconnecting/)).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-offline',{detail:2})));

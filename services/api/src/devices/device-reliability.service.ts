@@ -65,10 +65,12 @@ export class DeviceReliabilityService {
     tx: Tx,
     device: { id: string; lastSeen: Date | null },
     d?: Diagnostics,
+    requireCurrentBoot = false,
   ) {
     const previous = await tx.deviceHealth.findUnique({
       where: { deviceId: device.id },
     });
+    if (requireCurrentBoot && (!d || previous?.bootId !== d.bootId)) return false;
     const now = new Date();
     if (
       d &&

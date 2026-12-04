@@ -117,6 +117,39 @@ suite('device HTTP + PostgreSQL integration', () => {
       await db.lockerDevice.update({where:{id:deviceId},data:{lastSeen:null,doorObservedAt:null,doorState:'UNKNOWN'}});
     }
   });
+  it('accepts delayed health on the current boot while retaining the newest reed observation', async () => {
+    const service = app.get(DevicesService);
+    const t = Date.now() - 6000;
+    const boot = '7'.repeat(32);
+    const hash = createHash('sha256').update(token).digest('hex');
+    const report = (at: number, uptimeMs: number, bootId = boot) => service.heartbeat(deviceId, {
+      doorState: 'CLOSED', outputState: 'INACTIVE', firmwareVersion: 'sim', actuationEnabled: false,
+      maxPulseMs: 0, observedAtMs: at, diagnostics: { bootId, uptimeMs, resetReason: 'SW',
+        wifiDisconnects: 0, communicationFailures: 0 },
+    });
+    try {
+      await report(t, 100);
+      await Promise.all([
+        service.observeDoor(deviceId, hash, { boot, at: t + 3000, state: 'OPEN' }),
+        report(t + 500, 600),
+      ]);
+      expect(await report(t + 1000, 1100)).toEqual({ accepted: true, doorAccepted: false });
+      expect(await report(t + 1000, 1200)).toEqual({ accepted: false, ignored: true });
+      expect(await report(t + 1100, 1200, '8'.repeat(32))).toEqual({ accepted: false, ignored: true });
+      const row = await db.lockerDevice.findUniqueOrThrow({ where: { id: deviceId } });
+      expect(row).toMatchObject({ doorState: 'OPEN', doorObservedAt: new Date(t + 3000),
+        lastSeen: new Date(t + 1000), heartbeatObservedAt: new Date(t + 1000) });
+      // A fresh presence stamp alone is never sufficient for a stale CLOSED.
+      await db.lockerDevice.update({ where: { id: deviceId }, data: { doorState: 'CLOSED',
+        doorObservedAt: new Date(Date.now() - 16000), actuationEnabled: true, maxPulseMs: 200 } });
+      const listed = (await service.list()).find(d => d.id === deviceId);
+      expect(listed).toMatchObject({ online: true, doorFresh: false, unlock: { allowed: false } });
+      await expect(service.enqueue(deviceId, { pulseMs: 200, reason: 'fixture' }, 'test')).rejects.toThrow();
+    } finally {
+      await db.deviceHealth.deleteMany({ where: { deviceId } });
+      await db.deviceEvent.deleteMany({ where: { deviceId } });
+    }
+  });
   it('requires approval and authenticated delivery, progress and confirmed boot for one device', async () => {
     const http = request(app.getHttpServer());
     const auth = 'Bearer ' + token;
@@ -191,7 +224,7 @@ suite('device HTTP + PostgreSQL integration', () => {
   });
   beforeEach(async () => {
     await db.lockerDevice.update({ where: { id: deviceId }, data: {
-      doorObservedAt: null, lastSeen: null, doorState: 'UNKNOWN', enabled: true,
+      heartbeatObservedAt: null, doorObservedAt: null, lastSeen: null, doorState: 'UNKNOWN', enabled: true,
     } });
   });
   it('authenticates both sides, serializes requests, re-delivers same ID, and records idempotent results', async () => {

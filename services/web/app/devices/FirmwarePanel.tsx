@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiUrl, authFetch } from "../lib/auth";
 import { formatDateTime } from "../lib/ui";
 import styles from "./devices.module.css";
@@ -50,24 +50,35 @@ export default function FirmwarePanel({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [retry, setRetry] = useState(0);
+  const dirty = useRef(true);
+  useEffect(() => { dirty.current = true; }, [revision]);
   useEffect(() => {
+    // Door revisions can arrive faster than the management GET. Finish the
+    // current read and reconcile once, retaining demand during a slow request.
+    let active = true;
+    let pending = false;
+    dirty.current = true;
     const controller = new AbortController();
-    authFetch(
-      apiUrl(
-        "/v1/admin/devices/" + encodeURIComponent(id) + "/firmware-management",
-      ),
-      { cache: "no-store", signal: controller.signal },
-    )
-      .then(async (r) => {
+    const refresh = async () => {
+      if (pending || !dirty.current) return;
+      pending = true;
+      dirty.current = false;
+      try {
+        const r = await authFetch(apiUrl("/v1/admin/devices/" + encodeURIComponent(id) + "/firmware-management"),
+          { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]) });
         if (!r.ok) throw Error();
         const data: Snapshot = await r.json();
-        if (!controller.signal.aborted) setSnapshot(data);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setSnapshot(null);
-      });
-    return () => controller.abort();
-  }, [id, revision, retry]);
+        if (active) setSnapshot(data);
+      } catch {
+        if (active) setSnapshot(null);
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 1000);
+    return () => { active = false; clearInterval(timer); controller.abort(); };
+  }, [id, retry]);
   const transitioning =
     snapshot?.transition &&
     ["QUEUED", "APPLYING"].includes(snapshot.transition.status);

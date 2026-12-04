@@ -109,7 +109,7 @@ export class CustomerAccessService {
           door: {
             state: d.doorState,
             observedAt: d.doorObservedAt,
-            fresh: isFresh(d.lastSeen),
+            fresh: isFresh(d.lastSeen) && isFresh(d.doorObservedAt ?? d.lastSeen),
           },
         };
       } catch (error) {
@@ -117,7 +117,7 @@ export class CustomerAccessService {
         const d = await tx.lockerDevice.findUnique({
           where: { lockerId: r.lockerId },
         });
-        const fresh = !!d && isFresh(d.lastSeen);
+        const fresh = !!d && isFresh(d.lastSeen) && isFresh(d.doorObservedAt ?? d.lastSeen);
         const detail = error.getResponse();
         return {
           ...base,
