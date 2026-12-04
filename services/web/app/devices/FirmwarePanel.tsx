@@ -138,7 +138,7 @@ export default function FirmwarePanel({
     }
   }
   return (
-    <section className={styles.panel} aria-label="Firmware management">
+    <section className={styles.firmwarePanel} aria-label="Firmware management">
       <h3>Firmware</h3>
       {!snapshot ? (
         <p>
