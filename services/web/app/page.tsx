@@ -1,7 +1,7 @@
 'use client'
 
 import type { CSSProperties } from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import RequireAdminAuth from './components/RequireAdminAuth'
 import { apiUrl, authFetch } from './lib/auth'
@@ -55,7 +55,6 @@ type MetricCard = {
 	color: string
 	soft: string
 	toneClass?: string
-	data: number[]
 }
 
 type MetricIconName =
@@ -115,11 +114,6 @@ function Dashboard() {
 		loadStats()
 	}, [loadStats])
 
-	const reservationTrend = useMemo(
-		() => stats?.dailyReservations.map((point) => point.count) ?? [],
-		[stats],
-	)
-
 	const metricCards: MetricCard[] = stats
 		? [
 				{
@@ -129,7 +123,7 @@ function Dashboard() {
 					icon: 'lockers',
 					color: 'var(--metric-purple)',
 					soft: 'var(--metric-purple-soft)',
-					data: smoothData(stats.totalLockers, reservationTrend),
+
 				},
 				{
 					label: 'Active Lockers',
@@ -144,7 +138,7 @@ function Dashboard() {
 					color: 'var(--metric-green)',
 					soft: 'var(--metric-green-soft)',
 					toneClass: 'metric-positive',
-					data: smoothData(stats.activeLockers, reservationTrend),
+
 				},
 				{
 					label: 'Active Reservations',
@@ -154,7 +148,7 @@ function Dashboard() {
 					color: 'var(--metric-blue)',
 					soft: 'var(--metric-blue-soft)',
 					toneClass: 'metric-positive',
-					data: reservationTrend,
+
 				},
 				{
 					label: 'Pending Holds',
@@ -164,7 +158,7 @@ function Dashboard() {
 					color: 'var(--metric-orange)',
 					soft: 'var(--metric-orange-soft)',
 					toneClass: 'metric-warning',
-					data: smoothData(stats.pendingHolds, reservationTrend),
+
 				},
 				{
 					label: 'Confirmed Reservations',
@@ -174,7 +168,7 @@ function Dashboard() {
 					color: 'var(--metric-blue)',
 					soft: 'var(--metric-blue-soft)',
 					toneClass: 'metric-positive',
-					data: smoothData(stats.confirmedReservations, reservationTrend),
+
 				},
 				{
 					label: 'Cancelled Reservations',
@@ -184,7 +178,7 @@ function Dashboard() {
 					color: 'var(--metric-red)',
 					soft: 'var(--metric-red-soft)',
 					toneClass: 'metric-negative',
-					data: smoothData(stats.cancelledReservations, reservationTrend),
+
 				},
 			]
 		: []
@@ -259,25 +253,7 @@ function MetricCardView({ card }: { card: MetricCard }) {
 			</div>
 			<p className="stat-value">{card.value}</p>
 			<p className={`metric-note ${card.toneClass ?? ''}`}>{card.note}</p>
-			<Sparkline data={card.data} color={card.color} />
 		</article>
-	)
-}
-
-function Sparkline({ data, color }: { data: number[]; color: string }) {
-	const points = getChartPoints(data.length ? data : [0], 120, 24, 3)
-
-	return (
-		<svg className="sparkline" viewBox="0 0 120 24" aria-hidden="true">
-			<polyline
-				fill="none"
-				points={points}
-				stroke={color}
-				strokeLinecap="round"
-				strokeLinejoin="round"
-				strokeWidth="2.2"
-			/>
-		</svg>
 	)
 }
 
@@ -670,15 +646,6 @@ function RecentReservationsTable({
 				</div>
 			)}
 		</section>
-	)
-}
-
-function smoothData(value: number, trend: number[]) {
-	const source = trend.length ? trend : [value]
-	const base = Math.max(0, value)
-
-	return source.map((point, index) =>
-		Math.max(0, Math.round(base + point - source[0] + Math.sin(index) * 2)),
 	)
 }
 

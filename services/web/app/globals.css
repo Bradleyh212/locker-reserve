@@ -21,8 +21,8 @@
   --primary-strong: #0e4960;
   --primary-soft: #e5f4f8;
   --primary-text: #ffffff;
-  --purple: #5b2cf0;
-  --purple-soft: #efeaff;
+  --purple: #861837;
+  --purple-soft: #f7e9ed;
   --blue: #1f6fff;
   --blue-soft: #e8f1ff;
   --green: #20b66d;
@@ -41,9 +41,7 @@
   --info-soft: #e8f0ff;
   --shadow: 0 12px 28px rgba(18, 28, 45, 0.06);
   --shadow-soft: 0 8px 24px rgba(18, 28, 45, 0.06);
-  --admin-layout-background:
-    radial-gradient(circle at top left, rgba(91, 44, 240, 0.08), transparent 32%),
-    linear-gradient(180deg, #fbfcff 0%, var(--background) 100%);
+  --admin-layout-background: var(--background);
   --sidebar-background: rgba(255, 255, 255, 0.92);
   --topbar-background: rgba(255, 255, 255, 0.8);
   --header-background: rgba(255, 255, 255, 0.94);
@@ -64,14 +62,14 @@
   --chart-ring: #eef2f7;
   --chart-center: #ffffff;
   --chart-title: #07122b;
-  --chart-purple: #5b2cf0;
+  --chart-purple: #861837;
   --chart-blue: #1f6fff;
   --chart-green: #20b66d;
   --chart-orange: #ff8a1f;
   --chart-red: #ef4444;
-  --chart-violet: #8b5cf6;
-  --metric-purple: #5b2cf0;
-  --metric-purple-soft: #efeaff;
+  --chart-violet: #687382;
+  --metric-purple: #861837;
+  --metric-purple-soft: #f7e9ed;
   --metric-blue: #1f6fff;
   --metric-blue-soft: #e8f1ff;
   --metric-green: #20b66d;
@@ -96,8 +94,8 @@
   --primary-strong: #7dd8e8;
   --primary-soft: #123848;
   --primary-text: #06131f;
-  --purple: #a78bfa;
-  --purple-soft: #2a2448;
+  --purple: #efa8ba;
+  --purple-soft: #38262d;
   --blue: #60a5fa;
   --blue-soft: #172d4d;
   --green: #34d399;
@@ -116,9 +114,7 @@
   --info-soft: #172f51;
   --shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
   --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.24);
-  --admin-layout-background:
-    radial-gradient(circle at top left, rgba(167, 139, 250, 0.13), transparent 32%),
-    linear-gradient(180deg, #111b2b 0%, var(--background) 100%);
+  --admin-layout-background: var(--background);
   --sidebar-background: rgba(17, 25, 40, 0.94);
   --topbar-background: rgba(17, 25, 40, 0.82);
   --header-background: rgba(17, 25, 40, 0.94);
@@ -139,14 +135,14 @@
   --chart-ring: #243247;
   --chart-center: #172232;
   --chart-title: var(--foreground);
-  --chart-purple: #a78bfa;
+  --chart-purple: #efa8ba;
   --chart-blue: #60a5fa;
   --chart-green: #34d399;
   --chart-orange: #fbbf24;
   --chart-red: #fb7185;
-  --chart-violet: #c4b5fd;
-  --metric-purple: #a78bfa;
-  --metric-purple-soft: rgba(167, 139, 250, 0.18);
+  --chart-violet: #adb8c3;
+  --metric-purple: #efa8ba;
+  --metric-purple-soft: rgba(197, 105, 131, 0.18);
   --metric-blue: #60a5fa;
   --metric-blue-soft: rgba(96, 165, 250, 0.16);
   --metric-green: #34d399;
@@ -172,8 +168,8 @@
     --primary-strong: #7dd8e8;
     --primary-soft: #123848;
     --primary-text: #06131f;
-    --purple: #a78bfa;
-    --purple-soft: #2a2448;
+    --purple: #efa8ba;
+    --purple-soft: #38262d;
     --blue: #60a5fa;
     --blue-soft: #172d4d;
     --green: #34d399;
@@ -192,9 +188,7 @@
     --info-soft: #172f51;
     --shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
     --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.24);
-    --admin-layout-background:
-      radial-gradient(circle at top left, rgba(167, 139, 250, 0.13), transparent 32%),
-      linear-gradient(180deg, #111b2b 0%, var(--background) 100%);
+    --admin-layout-background: var(--background);
     --sidebar-background: rgba(17, 25, 40, 0.94);
     --topbar-background: rgba(17, 25, 40, 0.82);
     --header-background: rgba(17, 25, 40, 0.94);
@@ -215,14 +209,14 @@
     --chart-ring: #243247;
     --chart-center: #172232;
     --chart-title: var(--foreground);
-    --chart-purple: #a78bfa;
+    --chart-purple: #efa8ba;
     --chart-blue: #60a5fa;
     --chart-green: #34d399;
     --chart-orange: #fbbf24;
     --chart-red: #fb7185;
-    --chart-violet: #c4b5fd;
-    --metric-purple: #a78bfa;
-    --metric-purple-soft: rgba(167, 139, 250, 0.18);
+    --chart-violet: #adb8c3;
+    --metric-purple: #efa8ba;
+    --metric-purple-soft: rgba(197, 105, 131, 0.18);
     --metric-blue: #60a5fa;
     --metric-blue-soft: rgba(96, 165, 250, 0.16);
     --metric-green: #34d399;
@@ -602,18 +596,12 @@ button.card {
   position: relative;
   overflow: hidden;
   display: flex;
-  min-height: 144px;
+  min-height: 108px;
   flex-direction: column;
   padding: 14px 14px 10px;
 }
 
-.stat-card::before {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(135deg, var(--card-soft, transparent), transparent 54%);
-  content: "";
-  pointer-events: none;
-}
+
 
 .stat-card > * {
   position: relative;
@@ -677,13 +665,7 @@ button.card {
   color: var(--red);
 }
 
-.sparkline {
-  width: 100%;
-  height: 24px;
-  margin-top: auto;
-  opacity: 0.76;
-  overflow: visible;
-}
+
 
 .dashboard-chart-grid {
   display: grid;

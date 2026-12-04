@@ -183,14 +183,6 @@ export default function FirmwarePanel({
             />
           </label>
           <div>
-            {snapshot.control && (
-              <button
-                disabled={disabled}
-                onClick={() => request(snapshot.open ? "close" : "open")}
-              >
-                {snapshot.open ? "Close" : "Open"} staging OTA window
-              </button>
-            )}
             <button
               disabled={
                 disabled ||
@@ -202,6 +194,16 @@ export default function FirmwarePanel({
               Approve installation
             </button>
           </div>
+          {snapshot.control && (
+            <details>
+              <summary>Advanced maintenance</summary>
+              <p>The staging window affects every locker.</p>
+              <button disabled={disabled} onClick={() => {
+                const action = snapshot.open ? "close" : "open";
+                if (window.confirm(`Confirm ${action} staging OTA maintenance for all lockers?`)) void request(action);
+              }}>{snapshot.open ? "Close" : "Open"} staging OTA window</button>
+            </details>
+          )}
           <h4>Update history</h4>
           {snapshot.history.length ? (
             <ul>
