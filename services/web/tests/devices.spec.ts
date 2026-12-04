@@ -415,7 +415,8 @@ test("rounded confirmations keep cancellation and approval separate", async ({
 }) => {
   await setup(page);
   let writes = 0;
-  await page.route("**/lockers/*", (route) => {
+  await page.route(url => url.origin !== "http://127.0.0.1:47890" &&
+    /^\/lockers\/[^/]+$/.test(url.pathname), (route) => {
     writes++;
     return route.fulfill({ json: {} });
   });
