@@ -1,5 +1,7 @@
 import copy
 import hashlib
+import tempfile
+import subprocess
 from unittest.mock import Mock, patch
 import runpy
 import unittest
@@ -69,6 +71,33 @@ class CheckoutPolicy(unittest.TestCase):
         self.assertNotEqual(digest(baseline),digest(baseline.replace(b'blob 1',b'blob 2')))
         with self.assertRaises(ValueError):
             digest(b'120000 blob 3\tservices/web/link')
+
+    def test_switch_and_restore_in_an_isolated_git_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git','-C',directory,*args],text=True,stderr=subprocess.DEVNULL).strip()
+            git('init','-q')
+            git('config','user.name','fixture')
+            git('config','user.email','fixture@localhost')
+            app = root/'services/web/test'
+            app.parent.mkdir(parents=True)
+            app.write_text('old')
+            git('add','.')
+            git('commit','-qm','old')
+            previous = git('rev-parse','HEAD')
+            app.write_text('new')
+            git('commit','-qam','new')
+            target = git('rev-parse','HEAD')
+            git('checkout','--detach',previous)
+            with patch.dict(self.globals,ROOT=root):
+                pins = [self.bootstrap['control_digest'](previous)]
+                cd = Mock()
+                self.bootstrap['sync'](cd,target,pins)
+                self.assertEqual(app.read_text(),'new')
+                self.bootstrap['sync'](cd,previous,pins)
+                self.assertEqual(app.read_text(),'old')
+                self.assertEqual(cd.save.call_args.args[1]['phase'],'synchronized')
 
     def test_dirty_checkout_cannot_switch_or_write_a_journal(self):
         cd = Mock()

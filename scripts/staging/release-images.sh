@@ -49,7 +49,11 @@ if [ "$mode" = publish ]; then
     test "$(cat "$target/SHA256SUMS")" = "$(cd "$target" && sha256sum "$name")"
   done
   # Fingerprint tracked build inputs independently of the changing CI build number.
-  git ls-tree -r "$sha" -- firmware/src firmware/include firmware/certs scripts/ota-build.py scripts/firmware-cloud.py .github/workflows/ci.yml > "$tmp/firmware-inputs"
+  git ls-tree -r "$sha" -- firmware/src firmware/include firmware/certs scripts/ota-build.py scripts/firmware-cloud.py > "$tmp/firmware-inputs"
+  git show "$sha:.github/workflows/ci.yml" > "$tmp/workflow"
+  # Include the compiler, dependency versions and build invocations. Changes
+  # to unrelated test jobs do not change firmware identity.
+  awk '/^  firmware:$/ { active=1; found=1; next } /^  [[:alnum:]_-]+:$/ { active=0 } active {print} END { if (!found) exit 1 }' "$tmp/workflow" >> "$tmp/firmware-inputs"
   sha256sum "$tmp/firmware-inputs" | cut -d' ' -f1 > "$tmp/services/api/public-firmware/input-digest"
 fi
 for svc in api web migrate; do
