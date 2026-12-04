@@ -370,7 +370,7 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   cJSON_AddStringToObject(
     b,
     "outputState",
-    "INACTIVE"
+    actuator->outputState() == locker::OutputState::Active ? "ACTIVE" : "INACTIVE"
   );
 
   cJSON_AddStringToObject(
@@ -685,6 +685,9 @@ void poll() {
     return;
   }
 
+#if DEVICE_WSS_ENABLED
+  locker::live::outputChanged(true);
+#endif
   Serial.println(
     "Output pulse started"
   );
@@ -1076,6 +1079,9 @@ void run() {
         locker::OutputState::Inactive
     ) {
 
+#if DEVICE_WSS_ENABLED
+      locker::live::outputChanged(false);
+#endif
       outcome =
         (connectionLost || reedInterrupted) ? "FAILED" : "OUTPUT_PULSE_COMPLETED";
 

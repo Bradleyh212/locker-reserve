@@ -12,6 +12,16 @@ namespace locker::live {
 inline std::atomic<bool> connected{false}, wake{false}, firmwareHint{false};
 inline std::atomic<unsigned> workerStackFree{0};
 inline std::atomic<unsigned> sent{0}, accepted{0}, rejected{0}, serverCoalesced{0}, queueFull{0};
+struct OutputEdge { int64_t at; uint32_t sequence; bool active; };
+inline QueueHandle_t outputs = nullptr;
+inline uint32_t outputSequence = 0; // Only the actuator loop produces output edges.
+inline std::atomic<unsigned> outputLost{0};
+inline void outputChanged(bool active) {
+  timeval wall{};
+  gettimeofday(&wall, nullptr);
+  OutputEdge edge{int64_t(wall.tv_sec) * 1000 + wall.tv_usec / 1000, ++outputSequence, active};
+  if (!outputs || xQueueSend(outputs, &edge, 0) != pdTRUE) ++outputLost;
+}
 inline QueueHandle_t edges = nullptr;
 inline DoorSensor (*snapshot)() = nullptr;
 inline const char* boot = nullptr;
@@ -42,6 +52,15 @@ inline const char* runSession(esp_transport_handle_t ws) {
   while (WiFi.status() == WL_CONNECTED) {
     if (millis() - lastRead >= 35000) return "read_idle";
     workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
+    OutputEdge edge;
+    if (xQueuePeek(outputs, &edge, 0) == pdTRUE) {
+      char frame[128];
+      int len = snprintf(frame, sizeof(frame), "{\"boot\":\"%s\",\"output\":\"%s\",\"at\":%lld,\"seq\":%lu}",
+        boot, edge.active ? "ACTIVE" : "INACTIVE", (long long)edge.at, (unsigned long)edge.sequence);
+      const auto opcode = static_cast<ws_transport_opcodes_t>(WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT);
+      if (esp_transport_ws_send_raw(ws, opcode, frame, len, 300) != len) return "output_send";
+      xQueueReceive(outputs, &edge, 0);
+    }
     DoorSensor sample;
     if (xQueueReceive(edges, &sample, 0) == pdTRUE && !sendSample(ws, sample)) return "sample_send";
     const int ready = esp_transport_poll_read(ws, 20);
@@ -122,7 +141,8 @@ inline void start(DoorSensor (*read)(), const char* bootId) {
   snapshot = read;
   boot = bootId;
   edges = xQueueCreate(1, sizeof(DoorSensor));
-  if (!edges || xTaskCreate(worker, "device-wss", 8192, nullptr, 1, nullptr) != pdPASS) {
+  outputs = xQueueCreate(16, sizeof(OutputEdge));
+  if (!outputs || !edges || xTaskCreate(worker, "device-wss", 8192, nullptr, 1, nullptr) != pdPASS) {
     Serial.println("WSS worker unavailable; HTTPS polling");
   }
 }

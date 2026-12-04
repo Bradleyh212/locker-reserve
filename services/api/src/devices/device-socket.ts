@@ -72,6 +72,8 @@ export class DeviceSocket implements OnModuleDestroy {
           }
         };
         let frames = 0;
+        let outputPending = 0;
+        let outputWrites = Promise.resolve();
         socket.on('error', () => socket.terminate());
         socket.on('pong', () => { alive = true; });
         const ping = setInterval(() => {
@@ -94,6 +96,14 @@ export class DeviceSocket implements OnModuleDestroy {
           counts.received++;
           let sample: unknown;
           try { sample = JSON.parse(raw.toString()); } catch { return socket.close(1008); }
+          if (sample && typeof sample === 'object' && 'output' in sample) {
+            if (++outputPending > 16) return socket.close(1013);
+            const edge = sample as Parameters<DevicesService['observeOutput']>[2];
+            outputWrites = outputWrites.then(async () => {
+              if (current()) await this.devices.observeOutput(device.id, device.tokenHash, edge);
+            }).catch(() => { socket.close(1008); }).finally(() => { outputPending--; });
+            return;
+          }
           if (!isDoorObservation(sample)) return socket.close(1008);
           if (!inObservationWindow(sample.at)) return reply('rejected');
           if (!writing) { void drain(sample); return; }

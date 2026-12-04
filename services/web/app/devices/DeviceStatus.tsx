@@ -30,7 +30,7 @@ export function deviceReadings(
       : device.doorState === "OPEN"
         ? ["Door", reading("Open"), DoorOpen, "danger"]
         : ["Door", reading("Closed"), DoorClosed, "good"],
-    !device.online || !["ACTIVE", "INACTIVE"].includes(device.outputState)
+    !device.online || device.outputFresh === false || !["ACTIVE", "INACTIVE"].includes(device.outputState)
       ? ["Solenoid", "Unknown", Zap, "neutral"]
       : device.outputState === "ACTIVE"
         ? ["Solenoid", reading("Energized"), Zap, "warning"]
