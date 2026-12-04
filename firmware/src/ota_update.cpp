@@ -285,6 +285,12 @@ bool download(const locker::FirmwareManifest& manifest, const String& id,
     reportPending(record);
     return false;
   }
+  if (!deps.deviceIdle || !deps.deviceIdle()) {
+    http.end();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
+    reportPending(record);
+    return false;
+  }
   if (!Update.begin(manifest.sizeBytes, U_FLASH)) {
     http.end();
     setPending(record, "FAILED", "DOWNLOAD_ERROR");
@@ -373,6 +379,12 @@ bool download(const locker::FirmwareManifest& manifest, const String& id,
   if (!saveRecord(record)) {
     Update.abort();
     setPending(record, "FAILED", "WRITE_ERROR");
+    reportPending(record);
+    return false;
+  }
+  if (!deps.deviceIdle || !deps.deviceIdle()) {
+    Update.abort();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
     reportPending(record);
     return false;
   }
