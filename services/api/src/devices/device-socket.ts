@@ -115,6 +115,7 @@ export class DeviceSocket implements OnModuleDestroy {
           if (latest) reply('coalesced');
           latest = sample;
         });
+        if (req.headers['x-locker-output'] === '1') socket.send('output_v1');
         this.wake(device.id); // Resynchronize via authenticated GET even if a hint was lost.
       });
     } catch { stream.destroy(); }

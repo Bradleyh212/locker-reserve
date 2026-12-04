@@ -49,13 +49,14 @@ inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
 inline const char* runSession(esp_transport_handle_t ws) {
   uint32_t lastRead = millis();
   uint32_t pendingSequence = 0, sentAt = 0;
+  bool serverAcceptsOutput = false;
   if (!sendSample(ws, snapshot())) return "initial_send";
   while (WiFi.status() == WL_CONNECTED) {
     if (millis() - lastRead >= 35000) return "read_idle";
     workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
     OutputEdge edge;
     if (pendingSequence && millis() - sentAt > 5000) return "output_ack_timeout";
-    if (!pendingSequence && xQueuePeek(outputs, &edge, 0) == pdTRUE) {
+    if (serverAcceptsOutput && !pendingSequence && xQueuePeek(outputs, &edge, 0) == pdTRUE) {
       char frame[128];
       int len = snprintf(frame, sizeof(frame), "{\"boot\":\"%s\",\"output\":\"%s\",\"at\":%lld,\"seq\":%lu}",
         boot, edge.active ? "ACTIVE" : "INACTIVE", (long long)edge.at, (unsigned long)edge.sequence);
@@ -82,7 +83,8 @@ inline const char* runSession(esp_transport_handle_t ws) {
         if (pendingSequence && n == ackLen && !memcmp(buf, ack, n)) {
           xQueueReceive(outputs, &edge, 0);
           pendingSequence = 0;
-        } else if (n == 4 && !memcmp(buf, "wake", 4)) wake.store(true);
+        } else if (n == 9 && !memcmp(buf, "output_v1", 9)) serverAcceptsOutput = true;
+        else if (n == 4 && !memcmp(buf, "wake", 4)) wake.store(true);
         else if (n == 13 && !memcmp(buf, "ota_available", 13)) firmwareHint.store(true);
         else if (n == 8 && !memcmp(buf, "observed", 8)) ++accepted;
         else if (n == 8 && !memcmp(buf, "rejected", 8)) ++rejected;
@@ -104,7 +106,7 @@ inline void worker(void*) {
   if (colon >= 0) { port = host.substring(colon + 1).toInt(); host = host.substring(0, colon); }
   if (!host.length() || host.indexOf('/') >= 0 || host.indexOf('@') >= 0 || port < 1 || port > 65535 ||
       !strlen(API_CA_PEM) || !strlen(DEVICE_TOKEN)) { vTaskDelete(nullptr); return; }
-  const String headers = String("Authorization: Bearer ") + DEVICE_TOKEN + "\r\n";
+  const String headers = String("Authorization: Bearer ") + DEVICE_TOKEN + "\r\nX-Locker-Output: 1\r\n";
   uint32_t backoff = 1000;
   for (;;) {
     if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1767225600) { vTaskDelay(pdMS_TO_TICKS(500)); continue; }
