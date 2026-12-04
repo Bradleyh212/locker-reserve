@@ -45,6 +45,17 @@ import { FirmwareService } from './firmware.service';
     const manifest = await firmware.next(id,installed);
     expect(manifest?.version).toBe(target);
     const job = manifest!.updateId;
+    const priorCeiling = process.env.DEVICE_MAX_PULSE_MS;
+    process.env.OTA_ENABLED='true';
+    process.env.DEVICE_MAX_PULSE_MS='0';
+    try {
+      expect(await firmware.next(id,installed)).toBeNull();
+      await expect(firmware.progress(id,job,{stage:'INSTALLING'})).rejects.toThrow('Routine installation disabled');
+    } finally {
+      process.env.OTA_ENABLED='false';
+      if (priorCeiling === undefined) delete process.env.DEVICE_MAX_PULSE_MS;
+      else process.env.DEVICE_MAX_PULSE_MS=priorCeiling;
+    }
     const stale = new Date(Date.now() - 16000);
     await db.lockerDevice.update({where:{id},data:{lastSeen:stale,doorObservedAt:stale,outputObservedAt:stale}});
     await expect(firmware.progress(id,job,{stage:'VERIFYING'})).rejects.toThrow('Activation deferred');
@@ -60,6 +71,11 @@ import { FirmwareService } from './firmware.service';
     await db.lockerDevice.update({where:{id},data:{firmwareVersion:target}});
     await expect(firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).rejects.toThrow();
     await db.deviceHealth.update({where:{deviceId:id},data:{bootId:'b'.repeat(32)}});
+    await expect(firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).rejects.toThrow();
+    const confirmed = new Date();
+    await db.lockerDevice.update({where:{id},data:{heartbeatObservedAt:confirmed}});
+    await db.deviceEvent.create({data:{deviceId:id,type:'OTA_VALIDATED_BASELINE',severity:'INFO',
+      dedupeKey:'ota-ready:'+job,details:{boot:'b'.repeat(32),version:target,at:+confirmed}}});
     expect(await firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).toEqual({accepted:true});
     expect(await firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).toEqual({accepted:true});
     expect((await db.locker.findUniqueOrThrow({where:{id}})).maintenanceUpdateId).toBeNull();

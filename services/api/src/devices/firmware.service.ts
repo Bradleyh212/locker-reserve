@@ -224,7 +224,7 @@ export class FirmwareService {
       if (pilot ? (!update.routineMaintenance || !await this.held(deviceId,update.id) ||
           dashboardFamily(installed) !== dashboardFamily(update.release.version) ||
           (update.requestedBy === 'ota-policy' && process.env.OTA_AUTO_PAUSED !== 'false'))
-        : !mayDeliver(installed, update.release.version)) continue;
+        : update.routineMaintenance || !mayDeliver(installed, update.release.version)) continue;
       try {
         await this.releaseFile(update.release);
       } catch {
@@ -288,10 +288,12 @@ export class FirmwareService {
 
   async progress(deviceId: string, updateId: string, body: unknown) {
     await this.requireUpdateAccess(deviceId,updateId);
-    if (this.pilotEnabled()) {
+    const update = await this.db.firmwareUpdate.findUnique({where:{id:updateId}});
+    if (!update || update.deviceId !== deviceId) throw new NotFoundException();
+    if (update.routineMaintenance) {
+      if (!this.pilotEnabled() || !await this.held(deviceId,updateId)) throw new ConflictException('Routine installation disabled');
       const device = await this.db.lockerDevice.findUnique({where:{id:deviceId}});
-      const update = await this.db.firmwareUpdate.findUnique({where:{id:updateId}});
-      if (!device || !update || !this.localReadingsSafe(device) || (update.requestedBy === 'ota-policy' &&
+      if (!device || !this.localReadingsSafe(device) || (update.requestedBy === 'ota-policy' &&
           process.env.OTA_AUTO_PAUSED !== 'false')) throw new ConflictException('Activation deferred');
     }
     const stages = ['DOWNLOADING','VERIFYING','INSTALLING','REBOOTING'];
@@ -382,7 +384,10 @@ export class FirmwareService {
         const health = await tx.deviceHealth.findUnique({where:{deviceId}});
         const event = await tx.deviceEvent.findFirst({where:{deviceId,dedupeKey:'ota-authorize:'+updateId}});
         const original = event?.details as {boot?:string} | null;
-        if (!health?.bootId || health.offline || !original?.boot || health.bootId === original.boot ||
+        const receipt = await tx.deviceEvent.findUnique({where:{dedupeKey:'ota-ready:'+updateId}});
+        const ready = receipt?.details as {boot?:string; version?:string; at?:number} | null;
+        if (!ready?.at || ready.version !== firmwareVersion || ready.at !== device?.heartbeatObservedAt?.getTime() ||
+            ready.boot !== health?.bootId || !health?.bootId || health.offline || !original?.boot || health.bootId === original.boot ||
             !device || device.firmwareVersion !== firmwareVersion || !this.localReadingsSafe(device))
           throw new ConflictException('Awaiting verified healthy device observations');
         await tx.locker.updateMany({where:{id:device.lockerId,maintenanceUpdateId:updateId},data:{maintenanceUpdateId:null}});

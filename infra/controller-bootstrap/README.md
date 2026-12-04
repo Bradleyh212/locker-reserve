@@ -47,7 +47,7 @@ After reviewing the diff, verifying a healthy build 94 journal and restoring the
 sudo flock -n /var/lib/lockerreserve-cd/deploy.lock git -C "$root" checkout --detach "$REVIEWED_SHA"
 sudo install -d -o root -g root -m 0755 /usr/local/lib/lockerreserve-bootstrap
 sudo install -d -o root -g root -m 0700 /etc/lockerreserve-bootstrap
-sudo install -o root -g root -m 0755 "$root"/infra/controller-bootstrap/{receive,verify-release}.py /usr/local/lib/lockerreserve-bootstrap/
+sudo install -o root -g root -m 0755 "$root/infra/controller-bootstrap/receive.py" "$root/infra/controller-bootstrap/verify-release.py" /usr/local/lib/lockerreserve-bootstrap/
 ```
 
 Install the independently reviewed pins, externally renewed credential, restricted key and exact sudoers entry described above. Verify the expired credential refuses deployment. Verify both current and rollback control-tree digests. Use the reviewed seven migration directory names, one per line in order, under `/etc/locker-staging/cd-migrations/$REVIEWED_SHA` only after the compatibility drill. Approve a **fresh** environment-gated workflow after the staging preflight. Leave the pilot off and automatic updates paused throughout the first supervised installation. Verify a validated boot, fresh telemetry, dashboard-controlled command compatibility on an unpowered bench and persistent journal before considering enrollment.
@@ -57,3 +57,12 @@ If controller synchronization is interrupted after a healthy or rolled-back appl
 ### Per-locker reconciliation
 
 Open **Lockers → Manage → Firmware → Recovery and reconciliation**, enter an audit reason and select **Reconcile maintenance**. The server locks the locker, device and exact update and compares its persisted delivery and result with a fresh, authenticated heartbeat from a validated running partition that is also selected for next boot. Trial boots and unfinished journals cannot provide this evidence. A rollback additionally requires an observed invalid or aborted alternate slot. Pausing new installations still permits evidence collection and terminal reports. A missing heartbeat, mismatched version, unresolved command or ambiguous failure keeps that locker in maintenance. Review the recorded OTA_RECONCILED event after success.
+
+The reviewed sudoers entry for the dedicated key is:
+
+```sudoers
+Defaults!/usr/local/lib/lockerreserve-bootstrap/receive.py env_keep += "SSH_ORIGINAL_COMMAND"
+ubuntu ALL=(root) NOPASSWD: /usr/local/lib/lockerreserve-bootstrap/receive.py ""
+```
+
+Use `visudo -cf` on the proposed sudoers file before installation. Test the restricted key with an invalid request, never a real deployment as a connectivity check. If rollback restores the build 94 checkout, it also restores controller code predating the routine OTA fence. Before the next forward deployment, repeat the independently reviewed bootstrap installation under the deployment lock. Keep the new credential and receiver unavailable to the restricted account for interactive use.
