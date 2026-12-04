@@ -44,6 +44,13 @@ class ReleaseEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify(sha, '42', '1', data.__getitem__, self.pins)
 
+    def test_previous_attempt_approval_is_never_accepted(self):
+        self.data['actions/runs/42']['run_attempt'] = 2
+        self.data['actions/runs/42/attempts/2/jobs?per_page=100'] = self.data[
+            'actions/runs/42/attempts/1/jobs?per_page=100']
+        with self.assertRaises(ValueError):
+            verify(sha, '42', '2', self.data.__getitem__, self.pins)
+
     def test_only_one_unexpired_digest_record_from_this_attempt(self):
         refs = ['sha256:' + value*64 for value in 'abc']
         value = hashlib.sha256(('\n'.join([sha,*refs])+'\n').encode()).hexdigest()

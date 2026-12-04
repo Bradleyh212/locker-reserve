@@ -23,6 +23,9 @@ def require(condition):
 
 def verify(sha, run_id, attempt, get, trusted_workflows):
     require(re.fullmatch(r'[0-9a-f]{40}', sha) and run_id.isdecimal() and attempt.isdecimal())
+    # GitHub exposes environment review history per run, without an attempt ID.
+    # Accept a fresh run only so no earlier attempt could have supplied the approval.
+    require(attempt == '1')
     run = get(f'actions/runs/{run_id}')
     require(run['head_sha'] == sha and run['head_branch'] == 'main' and
             run['path'] == WORKFLOW and run['repository']['full_name'] == REPO and

@@ -4,6 +4,8 @@ The root-owned receiver uses the existing deployment lock. It accepts the existi
 
 Both the installed and candidate controller trees must match a digest previously approved outside the repository. The digest covers infrastructure, scripts, workflows, root files and all Git attributes. The receiver also checks mode changes, rejects symlinks and submodules, disables Git hooks, and refuses ignored or untracked files. The existing controller still rejects privileged staging script or infrastructure differences until a separately reviewed controller installation. Routine application changes synchronize automatically after the release journal records a healthy release. A rollback synchronizes the checkout to the recorded previous revision. A failed migration or ambiguous journal requires operator reconciliation. Controller switches record their intent and outcome in `controller-sync.json`.
 
+The receiver accepts attempt 1 only. GitHub environment review history is scoped to a workflow run. For a retry, start a fresh CI workflow dispatch on current protected main with deploy_staging selected and approve its staging environment job. Re-running jobs in an existing workflow run will be rejected even if all checks pass.
+
 ### One-time installation after independent review
 
 Rehearse this procedure in a disposable VPS first. These changes require a separate maintenance approval. Keep the original forced command until evidence collection, token renewal and rollback pass in that environment.
