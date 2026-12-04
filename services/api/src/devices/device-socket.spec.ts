@@ -49,12 +49,27 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
     const completed = once(pending, 'response');
     const [, response] = await received;
     try {
-      const sample = { boot: 'fixture-boot', at: Date.now(), state: 'OPEN' };
+      const sample = { boot: 'a'.repeat(32), at: Date.now(), state: 'OPEN' };
       const ack = once(again, 'message');
       again.send(JSON.stringify(sample));
       expect(String((await ack)[0])).toBe('observed');
       expect(observeDoor).toHaveBeenCalledWith('a', 'fixture', sample);
       expect(response.writableEnded).toBe(false);
+
+      // Force backpressure deterministically; a late intermediate frame must
+      // neither overwrite the latest pending sample nor cause another DB write.
+      let release!: (value: boolean) => void;
+      observeDoor.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      const frames: string[] = [];
+      again.on('message', raw => frames.push(String(raw)));
+      const reply = once(again, 'message');
+      const send = (offset: number) => again.send(JSON.stringify({ ...sample, at: sample.at + offset }));
+      [1, 2, 4, 3].forEach(send);
+      expect(String((await reply)[0])).toBe('coalesced');
+      release(true);
+      for (let i = 0; i < 100 && frames.length < 4; ++i) await new Promise(r => setTimeout(r, 5));
+      expect(frames.sort()).toEqual(['coalesced', 'observed', 'observed', 'rejected']);
+      expect(observeDoor.mock.calls.map(call => call[2].at)).toEqual([sample.at, sample.at + 1, sample.at + 4]);
     } finally {
       response.writeHead(204).end();
       const [reply] = await completed;

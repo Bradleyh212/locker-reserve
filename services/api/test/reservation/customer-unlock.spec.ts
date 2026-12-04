@@ -704,7 +704,15 @@ it('preserves main timestamp/boot atomicity, expires queued access on reboot and
           wifiDisconnects: 0,
         },
       });
-  await heartbeat('a', 1000).expect(200);
+  // Existing devices start with a lastSeen watermark and no stamped heartbeat.
+  const legacy = await h.db.lockerDevice.findUniqueOrThrow({ where: { id: h.deviceId } });
+  expect(legacy.lastSeen).toEqual(new Date(h.now));
+  expect(legacy.heartbeatObservedAt).toBeNull();
+  await heartbeat('a', 1000).expect(200, { accepted: false, ignored: true });
+  h.advance(1);
+  await heartbeat('a', 1000).expect(200, { accepted: true });
+  expect((await h.db.lockerDevice.findUniqueOrThrow({ where: { id: h.deviceId } }))
+    .heartbeatObservedAt).toEqual(new Date(h.now));
   const id = (await unlock(b).expect(202)).body.commandId;
   await h.next().expect(200);
   expect((await status(b, id).expect(200)).body.status).toBe(
@@ -723,7 +731,7 @@ it('preserves main timestamp/boot atomicity, expires queued access on reboot and
     ).bootId,
   ).toBe('a'.repeat(32));
   h.advance(10);
-  await heartbeat('b', 1).expect(200);
+  await heartbeat('b', 1).expect(200, { accepted: true });
   await h.next().expect(204);
   expect((await status(b, id).expect(200)).body.status).toBe('OUTCOME_UNKNOWN');
   const snapshot = (await ready(b).expect(200)).body;

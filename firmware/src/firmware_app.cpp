@@ -237,6 +237,19 @@ int64_t timestamp(const String& s) {
 // HTTPS request
 // --------------------------------------------------
 
+// HTTPClient in core 3.3.12 calls the timed hostname overload. Keep its
+// normal certificate and hostname validation while timing DNS + TCP + TLS.
+class TimedSecureClient : public WiFiClientSecure {
+ public:
+  uint32_t connectMs = 0;
+  int connect(const char* host, uint16_t port, int32_t timeout) override {
+    const uint32_t start = millis();
+    const int result = WiFiClientSecure::connect(host, port, timeout);
+    connectMs += millis() - start;
+    return result;
+  }
+};
+
 int request(
   const String& path,
   const String& body,
@@ -254,7 +267,7 @@ int request(
     return diagnostics.observeHttp(-1);
   }
 
-  WiFiClientSecure client;
+  TimedSecureClient client;
 
   client.setCACert(API_CA_PEM);
   client.setHandshakeTimeout(5);
@@ -301,6 +314,7 @@ int request(
     code = http.GET();
   }
 
+  const uint32_t headersAt = millis();
   if (
     code == 200 &&
     http.getSize() >= 0 &&
@@ -309,6 +323,7 @@ int request(
     response = http.getString();
   }
 
+  const uint32_t bodyAt = millis();
 #if DEVICE_WSS_ENABLED
   if (locker::live::connected.load()) {
     Serial.printf("Concurrent TLS heap_low_bytes=%u largest_free_bytes=%u loop_stack_low_bytes=%u wss_stack_low_bytes=%u\n",
@@ -317,8 +332,9 @@ int request(
   }
 #endif
   http.end();
-  Serial.printf("HTTP %s status=%d duration_ms=%lu\n", operation, code,
-                static_cast<unsigned long>(millis() - started));
+  Serial.printf("HTTP %s status=%d duration_ms=%lu connect_ms=%lu headers_after_connect_ms=%lu body_ms=%lu\n",
+    operation, code, (unsigned long)(millis() - started), (unsigned long)client.connectMs,
+    (unsigned long)(headersAt - started - client.connectMs), (unsigned long)(bodyAt - headersAt));
 
   return diagnostics.observeHttp(code);
 }
@@ -403,6 +419,11 @@ void heartbeat(const locker::DoorSensor& snapshot) {
     ack && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "accepted")),
     ack && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "ignored")));
   cJSON_Delete(ack);
+#if DEVICE_WSS_ENABLED
+  Serial.printf("WSS samples sent=%u accepted=%u rejected=%u server_coalesced=%u local_queue_full=%u\n",
+    locker::live::sent.load(), locker::live::accepted.load(), locker::live::rejected.load(),
+    locker::live::serverCoalesced.load(), locker::live::queueFull.load());
+#endif
   doorHeartbeat.attempted(started, observed, diagnostics.heartbeatAccepted);
   Serial.printf("Reed seq=%lu response_ms=%lu accepted=%d\n", (unsigned long)snapshot.sequence(),
     (unsigned long)millis(), diagnostics.heartbeatAccepted);

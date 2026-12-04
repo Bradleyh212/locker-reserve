@@ -12,6 +12,9 @@ export function useDeviceManagement(onInventory?: () => void) {
   const [busy, setBusy] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [live, setLive] = useState(false);
+  const snapshotFailed = useRef(false);
+  const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const onSettled = useRef<(() => void) | undefined>(undefined);
   const pending = useRef(false);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -20,6 +23,7 @@ export function useDeviceManagement(onInventory?: () => void) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    const started = performance.now();
     const timeout = setTimeout(() => controller.abort("timeout"), 6000);
     try {
       const r = await authFetch(apiUrl("/v1/admin/devices"), {
@@ -31,20 +35,49 @@ export function useDeviceManagement(onInventory?: () => void) {
       const server = Date.parse(r.headers.get("Date") ?? "");
       const data: Device[] = await r.json();
       if (request.current !== controller || controller.signal.aborted) return;
-      setDevices(data);
+      clearTimeout(expiry.current);
+      // Age the last successful snapshot even when the browser loses its connection.
+      // Starting the age at request time conservatively includes network transit.
+      const publish = () => {
+        let next = Infinity;
+        const elapsed = performance.now() - started;
+        setDevices(data.map(d => {
+          const { snapshotAtMs, freshnessMs } = d;
+          if (snapshotAtMs === undefined || freshnessMs === undefined) return d;
+          const fresh = (stamp: string | null, wasFresh: boolean) => {
+            if (!stamp || !wasFresh) return false;
+            const remaining = Date.parse(stamp) + freshnessMs - snapshotAtMs - elapsed;
+            if (remaining > 0) next = Math.min(next, remaining);
+            return remaining > 0;
+          };
+          const online = fresh(d.lastSeen, d.online);
+          const doorFresh = fresh(d.doorObservedAt ?? d.lastSeen, !!d.doorFresh);
+          if (online === d.online && doorFresh === d.doorFresh) return d;
+          return { ...d, online, doorFresh, unlock: { ...d.unlock, allowed: false,
+            blockedReason: online ? "Door observation expired" : "Heartbeat expired" } };
+        }));
+        if (Number.isFinite(next)) expiry.current = setTimeout(publish, Math.ceil(next));
+      };
+      publish();
+      snapshotFailed.current = false;
       setClock({
         server: Number.isFinite(server) ? server : Date.now(),
         received,
       });
       setConnectionError("");
     } catch (e) {
-      if (mounted.current && request.current === controller)
+      if (mounted.current && request.current === controller) {
+        snapshotFailed.current = true;
         setConnectionError(
           e instanceof Error ? e.message : "Device update unavailable",
         );
+      }
     } finally {
       clearTimeout(timeout);
-      if (request.current === controller) request.current = null;
+      if (request.current === controller) {
+        request.current = null;
+        onSettled.current?.();
+      }
     }
   }, []);
   useEffect(() => {
@@ -58,13 +91,13 @@ export function useDeviceManagement(onInventory?: () => void) {
       timer = undefined;
       if (dirtyInventory) { dirtyInventory = false; onInventory?.(); }
       if (dirtyDevices && !request.current) { dirtyDevices = false; void refresh(); }
-      if (dirtyDevices) timer = setTimeout(flush, 120);
     };
     const schedule = (devices: boolean, inventory: boolean) => {
       dirtyDevices ||= devices;
       dirtyInventory ||= inventory;
-      timer ??= setTimeout(flush, 100);
+      timer ??= setTimeout(flush, 0);
     };
+    onSettled.current = () => { if (dirtyDevices) schedule(true, false); };
     let source: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
@@ -90,10 +123,12 @@ export function useDeviceManagement(onInventory?: () => void) {
     let ticks = 0;
     const t = setInterval(() => {
       ticks++;
-      if (!connected || ticks % 10 === 0) schedule(true, ticks % 10 === 0);
+      if (!connected || snapshotFailed.current || ticks % 10 === 0) schedule(true, ticks % 10 === 0);
     }, 3000);
     return () => {
       mounted.current = false;
+      onSettled.current = undefined;
+      clearTimeout(expiry.current);
       clearTimeout(retry);
       source?.close();
       clearTimeout(initial);

@@ -11,12 +11,16 @@
 namespace locker::live {
 inline std::atomic<bool> connected{false}, wake{false};
 inline std::atomic<unsigned> workerStackFree{0};
+inline std::atomic<unsigned> sent{0}, accepted{0}, rejected{0}, serverCoalesced{0}, queueFull{0};
 inline QueueHandle_t edges = nullptr;
 inline DoorSensor (*snapshot)() = nullptr;
 inline const char* boot = nullptr;
 
 inline void changed(const DoorSensor& sample) {
-  if (edges && connected.load()) xQueueSend(edges, &sample, 0);
+  if (edges && connected.load() && xQueueSend(edges, &sample, 0) != pdTRUE) {
+    ++queueFull;
+    xQueueOverwrite(edges, &sample);
+  }
 }
 inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
   uint32_t at = sample.sampledAt();
@@ -28,7 +32,9 @@ inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
   const int n = snprintf(frame, sizeof(frame), "{\"boot\":\"%s\",\"state\":\"%s\",\"at\":%lld}",
                          boot, sample.canUnlock(at) ? "CLOSED" : "OPEN", (long long)stamp);
   const auto textFrame = static_cast<ws_transport_opcodes_t>(WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT);
-  return esp_transport_ws_send_raw(ws, textFrame, frame, n, 300) == n;
+  if (esp_transport_ws_send_raw(ws, textFrame, frame, n, 300) != n) return false;
+  ++sent;
+  return true;
 }
 inline const char* runSession(esp_transport_handle_t ws) {
   uint32_t lastRead = millis();
@@ -47,9 +53,13 @@ inline const char* runSession(esp_transport_handle_t ws) {
       if (opcode == WS_TRANSPORT_OPCODES_CLOSE) return "peer_close";
       if (n < 0) return "read_error";
       lastRead = millis();
-      if (n == 4 && opcode == WS_TRANSPORT_OPCODES_TEXT &&
-          esp_transport_ws_get_fin_flag(ws) && esp_transport_ws_get_read_payload_len(ws) == 4 &&
-          !memcmp(buf, "wake", 4)) wake.store(true);
+      if (opcode == WS_TRANSPORT_OPCODES_TEXT && esp_transport_ws_get_fin_flag(ws) &&
+          esp_transport_ws_get_read_payload_len(ws) == n) {
+        if (n == 4 && !memcmp(buf, "wake", 4)) wake.store(true);
+        else if (n == 8 && !memcmp(buf, "observed", 8)) ++accepted;
+        else if (n == 8 && !memcmp(buf, "rejected", 8)) ++rejected;
+        else if (n == 9 && !memcmp(buf, "coalesced", 9)) ++serverCoalesced;
+      }
     }
     vTaskDelay(1);
   }
@@ -109,7 +119,7 @@ inline void worker(void*) {
 inline void start(DoorSensor (*read)(), const char* bootId) {
   snapshot = read;
   boot = bootId;
-  edges = xQueueCreate(16, sizeof(DoorSensor));
+  edges = xQueueCreate(1, sizeof(DoorSensor));
   if (!edges || xTaskCreate(worker, "device-wss", 8192, nullptr, 1, nullptr) != pdPASS) {
     Serial.println("WSS worker unavailable; HTTPS polling");
   }

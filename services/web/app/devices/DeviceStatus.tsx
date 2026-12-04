@@ -4,7 +4,6 @@ import {
   Zap,
   Wifi,
   WifiOff,
-  CircleHelp,
   type LucideIcon,
 } from "lucide-react";
 import type { Device } from "./device-model";
@@ -20,23 +19,22 @@ export function deviceReadings(
   device: Device,
   disconnected: boolean,
 ): Reading[] {
-  const stale = disconnected || !device.online;
+  const prefix = disconnected ? "Last reported " : "";
+  const reading = (value: string) => prefix ? prefix + value.toLowerCase() : value;
   return [
-    disconnected
-      ? ["Connection", "Unknown", CircleHelp, "neutral"]
-      : device.online
-        ? ["Connection", "Online", Wifi, "good"]
-        : ["Connection", "Offline", WifiOff, "danger"],
-    stale || !["OPEN", "CLOSED"].includes(device.doorState)
+    device.online
+      ? ["Connection", reading("Online"), Wifi, disconnected ? "neutral" : "good"]
+      : ["Connection", disconnected ? "No fresh heartbeat" : "Offline", WifiOff, disconnected ? "neutral" : "danger"],
+    !(device.doorFresh ?? device.online) || !["OPEN", "CLOSED"].includes(device.doorState)
       ? ["Door", "Unknown", DoorClosed, "neutral"]
       : device.doorState === "OPEN"
-        ? ["Door", "Open", DoorOpen, "danger"]
-        : ["Door", "Closed", DoorClosed, "good"],
-    stale || !["ACTIVE", "INACTIVE"].includes(device.outputState)
+        ? ["Door", reading("Open"), DoorOpen, "danger"]
+        : ["Door", reading("Closed"), DoorClosed, "good"],
+    !device.online || !["ACTIVE", "INACTIVE"].includes(device.outputState)
       ? ["Solenoid", "Unknown", Zap, "neutral"]
       : device.outputState === "ACTIVE"
-        ? ["Solenoid", "Energized", Zap, "warning"]
-        : ["Solenoid", "Inactive", Zap, "neutral"],
+        ? ["Solenoid", reading("Energized"), Zap, "warning"]
+        : ["Solenoid", reading("Inactive"), Zap, "neutral"],
   ];
 }
 

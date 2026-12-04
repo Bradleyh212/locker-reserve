@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { IncomingMessage, Server } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import { Duplex } from 'node:stream';
@@ -6,8 +6,11 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { DevicesService } from './devices.service';
 import { CommitFeed } from './commit-feed';
 
+import { DoorObservation, isDoorObservation, inObservationWindow } from './device-health';
+
 @Injectable()
 export class DeviceSocket implements OnModuleDestroy {
+  private readonly logger = new Logger(DeviceSocket.name);
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: 512, perMessageDeflate: false });
   private readonly sessions = new Map<string, WebSocket>();
   private readonly attached = new Set<Server>();
@@ -43,7 +46,29 @@ export class DeviceSocket implements OnModuleDestroy {
         this.sessions.get(device.id)?.terminate();
         this.sessions.set(device.id, socket);
         let alive = true;
-        let busy = false;
+        let writing: DoorObservation | undefined;
+        let latest: DoorObservation | undefined;
+        const counts = { received: 0, accepted: 0, rejected: 0, coalesced: 0 };
+        const current = () => this.sessions.get(device.id) === socket && socket.readyState === WebSocket.OPEN;
+        const reply = (status: 'accepted' | 'rejected' | 'coalesced') => {
+          counts[status]++;
+          if (current() && socket.bufferedAmount < 1024) socket.send(status === 'accepted' ? 'observed' : status);
+        };
+        const drain = async (first: DoorObservation) => {
+          writing = first;
+          try {
+            while (writing && current()) {
+              const accepted = await this.devices.observeDoor(device.id, device.tokenHash, writing);
+              reply(accepted ? 'accepted' : 'rejected');
+              writing = latest;
+              latest = undefined;
+            }
+          } catch {
+            socket.close(1011);
+          } finally {
+            writing = latest = undefined;
+          }
+        };
         let frames = 0;
         socket.on('error', () => socket.terminate());
         socket.on('pong', () => { alive = true; });
@@ -56,20 +81,25 @@ export class DeviceSocket implements OnModuleDestroy {
         // Require fresh bearer authentication periodically, also after rotation.
         const expiry = setTimeout(() => socket.close(1000), 300000);
         socket.on('close', () => {
+          latest = undefined;
+          this.logger.log({ deviceId: device.id, event: 'wss-door-session', ...counts });
           clearInterval(ping);
           clearTimeout(expiry);
           if (this.sessions.get(device.id) === socket) this.sessions.delete(device.id);
         });
-        socket.on('message', async (raw, binary) => {
+        socket.on('message', (raw, binary) => {
           if (binary || ++frames > 220) return socket.close(1008);
-          if (busy) return; // Periodic HTTPS always reconciles current state.
-          busy = true;
-          try {
-            const data = JSON.parse(raw.toString());
-            if (!await this.devices.observeDoor(device.id, device.tokenHash, data)) return;
-            if (socket.readyState === WebSocket.OPEN) socket.send('observed');
-          } catch { socket.close(1008); }
-          finally { busy = false; }
+          counts.received++;
+          let sample: unknown;
+          try { sample = JSON.parse(raw.toString()); } catch { return socket.close(1008); }
+          if (!isDoorObservation(sample)) return socket.close(1008);
+          if (!inObservationWindow(sample.at)) return reply('rejected');
+          if (!writing) { void drain(sample); return; }
+          // A physical socket belongs to one boot. Only a strictly newer sample
+          // may displace the pending observation. Recheck under the DB lock on drain.
+          if (sample.boot !== writing.boot || sample.at <= (latest ?? writing).at) return reply('rejected');
+          if (latest) reply('coalesced');
+          latest = sample;
         });
         this.wake(device.id); // Resynchronize via authenticated GET even if a hint was lost.
       });

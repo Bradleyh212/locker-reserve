@@ -82,6 +82,7 @@ model LockerDevice {
   tokenHash String @unique
   enabled Boolean @default(true)
   lastSeen DateTime?
+  heartbeatObservedAt DateTime?
   doorObservedAt DateTime?
   doorState String @default("UNKNOWN")
   outputState String @default("INACTIVE")

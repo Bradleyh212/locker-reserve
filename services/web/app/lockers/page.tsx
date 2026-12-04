@@ -169,7 +169,7 @@ function Inventory() {
       )}
       {stale && (
         <p role="alert" className="alert alert-error">
-          Device updates paused. Requests are disabled until updates resume.
+          Device updates paused. The browser could not refresh device readings. Requests are disabled until updates resume.
         </p>
       )}
       {notice && (

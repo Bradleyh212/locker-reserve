@@ -146,7 +146,7 @@ export class Harness {
       })
       .expect(201);
     this.cookie = login.headers['set-cookie'][0].split(';')[0];
-    await this.heartbeat();
+    await this.heartbeat().expect({ accepted: true });
   }
   advance(ms: number) {
     this.now += ms;

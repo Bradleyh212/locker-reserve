@@ -80,6 +80,8 @@ import { CommitFeed } from './commit-feed';
       ) {
         releaseGet = next;
         held();
+      } else if (req.path === '/v1/device/heartbeat' && req.headers['x-fixture-delay'] === 'yes') {
+        setTimeout(next, 2500);
       } else next();
     });
     app.get(DeviceSocket).attach(app.getHttpServer());
@@ -270,6 +272,42 @@ import { CommitFeed } from './commit-feed';
       socket = connect();
       await once(socket, 'message');
       times.reconnectToSyncMs = performance.now() - reconnect;
+      // Keep changing the reed for longer than the 15s safety window while
+      // every heartbeat POST incurs the observed physical HTTP delay.
+      const latency: number[] = [];
+      const heartbeatLatency: number[] = [];
+      let edges = 0;
+      for (let cycle = 0; cycle < 7; ++cycle) {
+        const started = performance.now();
+        const delayed = http('/v1/device/heartbeat', { ...bearer, 'x-fixture-delay': 'yes' }, {
+          doorState: 'CLOSED', observedAtMs: Date.now(), outputState: 'INACTIVE',
+          firmwareVersion: 'simulation', actuationEnabled: false, maxPulseMs: 0,
+          diagnostics: { bootId: boot, uptimeMs: 2000 + cycle * 3000, resetReason: 'SW',
+            communicationFailures: 0, wifiDisconnects: 0 },
+        });
+        do {
+          await new Promise(r => setTimeout(r, 90));
+          const changed = performance.now();
+          const state = ++edges % 2 ? 'OPEN' : 'CLOSED';
+          const at = Date.now();
+          const invalidated = new Promise<void>(resolve => { signal = label => { if (label === 'devices') resolve(); }; });
+          const ack = once(socket, 'message');
+          socket.send(JSON.stringify({ boot, at, state }));
+          expect(String((await ack)[0])).toBe('observed');
+          await invalidated;
+          const snapshot = (await http('/v1/admin/devices', { cookie })).find((d: any) => d.id === id);
+          expect(snapshot).toMatchObject({ online: true, doorFresh: true, doorState: state,
+            doorObservedAt: new Date(at).toISOString() });
+          latency.push(performance.now() - changed);
+        } while (performance.now() - started < 2350);
+        expect(await delayed).toMatchObject({ accepted: true, doorAccepted: false });
+        heartbeatLatency.push(performance.now() - started);
+      }
+      latency.sort((a,b) => a-b);
+      times.observations = edges;
+      times.edgeToSnapshotP50Ms = latency[Math.ceil(edges * .5) - 1];
+      times.edgeToSnapshotP95Ms = latency[Math.ceil(edges * .95) - 1];
+      times.maxInjectedHeartbeatMs = Math.max(...heartbeatLatency);
       console.log('Loopback fixture milliseconds', JSON.stringify(times));
     } finally {
       releaseGet?.();
@@ -286,5 +324,5 @@ import { CommitFeed } from './commit-feed';
       }
     }
   },
-  30000,
+  60000,
 );
