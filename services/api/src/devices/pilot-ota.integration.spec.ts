@@ -1,0 +1,75 @@
+import { PrismaClient } from '@prisma/client';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FirmwareService } from './firmware.service';
+
+(process.env.RUN_DEVICE_DB_TESTS === '1' ? it : it.skip)('serializes routine OTA with reservation and unlock activity and retains the lease after timeout', async () => {
+  const url = new URL(process.env.DATABASE_URL!);
+  expect([url.hostname,url.pathname]).toEqual(['127.0.0.1','/locker_ci']);
+  const db = new PrismaClient();
+  const firmware = new FirmwareService(db as any);
+  const dir = await mkdtemp(join(tmpdir(),'pilot-ota-'));
+  const config = { OTA_PILOT_ENABLED:'true',OTA_AUTO_PAUSED:'false',OTA_ENABLED:'false',CUSTOMER_UNLOCK_PULSE_MS:'0',FIRMWARE_RELEASE_DIR:dir };
+  const prior = Object.fromEntries(Object.keys(config).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,config);
+  const id = randomUUID(), at = new Date(), until = new Date(+at+60000);
+  const installed = 'ota-dashboard-94-aaaaaaaaaaaa', target = 'ota-dashboard-95-bbbbbbbbbbbb';
+  const bytes = Buffer.alloc(1024), digest = createHash('sha256').update(bytes).digest('hex');
+  const hold = {lockerId:id,startTime:at,endTime:until,expiresAt:until,status:'CONFIRMED' as const};
+  const gate = await db.otaDeploymentFence.findUniqueOrThrow({where:{id:1}});
+  try {
+    await db.otaDeploymentFence.update({where:{id:1},data:{blocked:false}});
+    await writeFile(join(dir,'app.bin'),bytes);
+    await db.locker.create({data:{id,code:id,location:'isolated fixture'}});
+    await db.lockerDevice.create({data:{id,lockerId:id,tokenHash:randomUUID(),firmwareVersion:installed,
+      lastSeen:at,doorObservedAt:at,outputObservedAt:at,doorState:'CLOSED',outputState:'INACTIVE',maintenanceProtocol:1,
+      actuationEnabled:true,maxPulseMs:5000}});
+    await db.deviceHealth.create({data:{deviceId:id,bootId:"a".repeat(32)}});
+    await db.firmwareRelease.create({data:{deviceId:id,version:target,buildNumber:95,sha256:digest,
+      sizeBytes:bytes.length,fileName:'app.bin',inputDigest:'c'.repeat(64)}});
+    expect(await firmware.next(id,installed)).toBeNull(); // existing devices default to manual
+    await db.lockerDevice.update({where:{id},data:{updatePolicy:'AUTOMATIC'}});
+    process.env.OTA_AUTO_PAUSED='true';
+    expect(await firmware.next(id,installed)).toBeNull();
+    process.env.OTA_AUTO_PAUSED='false';
+    await db.lockerDevice.update({where:{id},data:{outputState:'ACTIVE'}});
+    expect(await firmware.next(id,installed)).toBeNull();
+    await db.lockerDevice.update({where:{id},data:{outputState:'INACTIVE'}});
+    const competing = await Promise.allSettled([firmware.next(id,installed),db.reservation.create({data:hold})]);
+    const count = await db.firmwareUpdate.count({where:{deviceId:id}});
+    expect(count + await db.reservation.count({where:{lockerId:id}})).toBe(1);
+    expect(competing.some(result=>result.status==='fulfilled')).toBe(true);
+    await db.reservation.deleteMany({where:{lockerId:id}});
+    const manifest = await firmware.next(id,installed);
+    expect(manifest?.version).toBe(target);
+    const job = manifest!.updateId;
+    await expect(db.reservation.create({data:hold})).rejects.toThrow();
+    await expect(db.deviceCommand.create({data:{deviceId:id,lockerId:id,requestedBy:'fixture',
+      reason:'interlock fixture',expiresAt:until,pulseMs:1}})).rejects.toThrow();
+    await db.firmwareUpdate.update({where:{id:job},data:{expiresAt:at}});
+    expect((await db.locker.findUniqueOrThrow({where:{id}})).maintenanceUpdateId).toBe(job);
+    await expect(firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).rejects.toThrow();
+    await db.lockerDevice.update({where:{id},data:{firmwareVersion:target}});
+    await expect(firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).rejects.toThrow();
+    await db.deviceHealth.update({where:{deviceId:id},data:{bootId:'b'.repeat(32)}});
+    expect(await firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).toEqual({accepted:true});
+    expect(await firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).toEqual({accepted:true});
+    expect((await db.locker.findUniqueOrThrow({where:{id}})).maintenanceUpdateId).toBeNull();
+  } finally {
+    await db.locker.updateMany({where:{id},data:{maintenanceUpdateId:null}});
+    await db.deviceCommand.deleteMany({where:{deviceId:id}});
+    await db.reservation.deleteMany({where:{lockerId:id}});
+    await db.firmwareUpdate.deleteMany({where:{deviceId:id}});
+    await db.firmwareRelease.deleteMany({where:{deviceId:id}});
+    await db.lockerDevice.deleteMany({where:{id}});
+    await db.locker.deleteMany({where:{id}});
+    await db.otaDeploymentFence.update({where:{id:1},data:{blocked:gate.blocked}});
+    await db.$disconnect();
+    await rm(dir,{recursive:true,force:true});
+    for (const [key,value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]; else process.env[key]=value;
+    }
+  }
+});

@@ -16,6 +16,7 @@ import type { Request } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { DeviceSocket } from './device-socket';
+import { isFresh } from './device-health';
 import { ONLINE_MS } from './devices.service';
 import { unresolvedCommand } from './command-reconciliation';
 
@@ -97,12 +98,26 @@ export class FirmwareManagementController {
         OR: [{ deliveredAt: { not: null } }, { expiresAt: { gt: new Date() } }],
       },
     });
+    const pilot = process.env.OTA_PILOT_ENABLED === 'true' && process.env.OTA_ENABLED !== 'true' &&
+      process.env.CUSTOMER_UNLOCK_PULSE_MS === '0' && device.maintenanceProtocol === 1;
+    const unavailable = !device.enabled || !online ? 'Device offline or disabled' :
+      !capability ? 'Firmware capability mismatch' :
+      !open && !pilot ? 'Supervised maintenance window closed' :
+      active ? 'Installation already in progress' : unresolved ? 'Unresolved unlock command' :
+      device.outputState !== 'INACTIVE' || (pilot && !isFresh(device.outputObservedAt)) ? 'Fresh inactive output required' :
+      pilot && (device.doorState !== 'CLOSED' || !isFresh(device.doorObservedAt)) ? 'Fresh closed door required' : null;
     return {
       outputEvents: outputEvents.flatMap(event => {
         const details = event.details as {at?: number; state?: string} | null;
         return details && Number.isSafeInteger(details.at) && ['ACTIVE','INACTIVE'].includes(details.state ?? '')
           ? [{id:event.id, at:details.at!, state:details.state}] : [];
       }).sort((a,b) => b.at - a.at),
+      policy: device.updatePolicy,
+      startUtc: device.maintenanceStartUtc,
+      minutes: device.maintenanceMinutes,
+      pilot,
+      deferredReason: unavailable,
+      automaticPaused: process.env.OTA_AUTO_PAUSED !== 'false',
       installed: device.firmwareVersion,
       capable: !!family,
       transport: !online
@@ -115,15 +130,35 @@ export class FirmwareManagementController {
       transition,
       releases,
       history,
-      eligible:
-        !!capability &&
-        open &&
-        online &&
-        device.enabled &&
-        device.outputState === 'INACTIVE' &&
-        !active &&
-        !unresolved,
+      eligible: unavailable === null,
     };
+  }
+
+  @Post(':id/firmware-policy')
+  async changePolicy(@Param('id') id: string, @Body() body: Record<string, unknown>,
+    @Req() req: Request & {admin?:{sub?:string;role?:string}}) {
+    if (!req.admin?.sub || req.admin.role !== 'admin' || !process.env.CORS_ORIGIN ||
+        req.headers.origin !== process.env.CORS_ORIGIN || !req.is('application/json')) throw new ForbiddenException();
+    const policy = body?.policy, start = body?.startUtc, minutes = body?.minutes;
+    if (!['MANUAL','SCHEDULED','AUTOMATIC'].includes(String(policy)) ||
+      typeof body?.reason !== 'string' || body.reason.trim().length < 10 || body.reason.length > 500 ||
+      (policy === 'SCHEDULED' && (!Number.isInteger(start) || Number(start)<0 || Number(start)>1439 ||
+        !Number.isInteger(minutes) || Number(minutes)<15 || Number(minutes)>1440)))
+      throw new BadRequestException('Provide a valid policy, UTC schedule and audit reason');
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "LockerDevice" WHERE id=${id} FOR UPDATE`;
+      const device = await tx.lockerDevice.findUnique({where:{id},include:{locker:true}});
+      if (!device) throw new NotFoundException();
+      if (device.locker.maintenanceUpdateId || (policy !== 'MANUAL' &&
+        (!device.enabled || device.maintenanceProtocol !== 1 || process.env.OTA_PILOT_ENABLED !== 'true')))
+        throw new ConflictException('An idle, enrolled pilot device is required');
+      await tx.lockerDevice.update({where:{id},data:{updatePolicy:String(policy),
+        maintenanceStartUtc:policy === 'SCHEDULED'?Number(start):null,maintenanceMinutes:policy === 'SCHEDULED'?Number(minutes):null}});
+      await tx.deviceEvent.create({data:{deviceId:id,type:'OTA_POLICY_CHANGED',severity:'INFO',
+        dedupeKey:randomUUID(),details:{policy:String(policy),actor:req.admin!.sub!,reason:String(body.reason),
+        ...(policy === 'SCHEDULED'?{startUtc:Number(start),minutes:Number(minutes)}:{})}}});
+      return {accepted:true};
+    });
   }
 
   @Post(':id/firmware-window')

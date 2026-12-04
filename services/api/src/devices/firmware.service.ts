@@ -13,6 +13,8 @@ import { open } from 'fs/promises';
 import { basename, dirname, resolve } from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { unresolvedCommand } from './command-reconciliation';
+import { inMaintenancePeriod } from './ota-schedule';
+import { isFresh } from './device-health';
 import { ONLINE_MS } from './devices.service';
 
 const results = ['UPDATED', 'REJECTED', 'FAILED', 'UNKNOWN'];
@@ -48,6 +50,28 @@ export class FirmwareService {
 
   isEnabled() {
     return process.env.OTA_ENABLED === 'true';
+  }
+
+  private pilotEnabled() {
+    return process.env.OTA_PILOT_ENABLED === 'true' && !this.isEnabled() &&
+      process.env.CUSTOMER_UNLOCK_PULSE_MS === '0';
+  }
+
+  private async held(deviceId: string, updateId: string) {
+    const locker = await this.db.locker.findFirst({where:{maintenanceUpdateId:updateId, device:{id:deviceId}}});
+    return Boolean(locker);
+  }
+
+  private async requireUpdateAccess(deviceId: string, updateId: string) {
+    if (this.isEnabled() || (this.pilotEnabled() && await this.held(deviceId, updateId))) return;
+    this.requireEnabled();
+  }
+
+  private localReadingsSafe(device: {lastSeen:Date|null; doorObservedAt:Date|null; outputObservedAt:Date|null;
+    enabled:boolean; doorState:string; outputState:string; maintenanceProtocol:number}) {
+    return device.enabled && device.maintenanceProtocol === 1 && isFresh(device.lastSeen) &&
+      isFresh(device.doorObservedAt) && device.doorState === 'CLOSED' &&
+      isFresh(device.outputObservedAt) && device.outputState === 'INACTIVE';
   }
 
   private requireEnabled() {
@@ -156,7 +180,25 @@ export class FirmwareService {
   }
 
   async next(deviceId: string, installed: string | null) {
-    this.requireEnabled();
+    const pilot = this.pilotEnabled();
+    if (!pilot) this.requireEnabled();
+    if (pilot) {
+      const device = await this.db.lockerDevice.findUnique({where:{id:deviceId}, include:{locker:true}});
+      if (!device || !this.localReadingsSafe(device)) return null;
+      if (!device.locker.maintenanceUpdateId && device.updatePolicy !== 'MANUAL' &&
+          process.env.OTA_AUTO_PAUSED === 'false') {
+        const release = await this.db.firmwareRelease.findFirst({where:{deviceId}, orderBy:{buildNumber:'desc'}});
+        if (release && !await this.db.firmwareUpdate.findFirst({where:{releaseId:release.id,deviceId}})) {
+          try {
+            await this.requestUpdate(deviceId, {releaseId:release.id,reason:'Device update policy'}, 'ota-policy', true);
+          } catch (error) {
+            if (error instanceof ConflictException || (error instanceof Error &&
+                /Locker is unavailable for firmware maintenance|Deployment fence is closed/.test(error.message))) return null;
+            throw error;
+          }
+        }
+      }
+    }
     const now = new Date();
     const graceStart = new Date(
       now.getTime() -
@@ -179,7 +221,10 @@ export class FirmwareService {
     });
 
     for (const update of updates) {
-      if (!mayDeliver(installed, update.release.version)) continue;
+      if (pilot ? (!update.routineMaintenance || !await this.held(deviceId,update.id) ||
+          dashboardFamily(installed) !== dashboardFamily(update.release.version) ||
+          (update.requestedBy === 'ota-policy' && process.env.OTA_AUTO_PAUSED !== 'false'))
+        : !mayDeliver(installed, update.release.version)) continue;
       try {
         await this.releaseFile(update.release);
       } catch {
@@ -208,7 +253,7 @@ export class FirmwareService {
   }
 
   async download(deviceId: string, updateId: string, installed: string | null) {
-    this.requireEnabled();
+    await this.requireUpdateAccess(deviceId,updateId);
     const update = await this.db.firmwareUpdate.findUnique({
       where: { id: updateId },
       include: { release: true },
@@ -223,14 +268,29 @@ export class FirmwareService {
     const allowed = update.deliveredAt
       ? update.deliveredAt.getTime() + graceMs > now
       : update.expiresAt.getTime() > now;
-    if (!allowed || !mayDeliver(installed, update.release.version))
+    const authorized = update.routineMaintenance
+      ? this.pilotEnabled() && !!update.deliveredAt && await this.held(deviceId,updateId) &&
+        dashboardFamily(installed) === dashboardFamily(update.release.version)
+      : mayDeliver(installed, update.release.version);
+    if (!allowed || !authorized)
       throw new NotFoundException();
+    if (update.routineMaintenance) {
+      const device = await this.db.lockerDevice.findUnique({where:{id:deviceId}});
+      if (!device || !this.localReadingsSafe(device) || (update.requestedBy === 'ota-policy' &&
+          process.env.OTA_AUTO_PAUSED !== 'false')) throw new ConflictException('Device update deferred');
+    }
     const bytes = await this.releaseFile(update.release);
     return { sizeBytes: bytes.length, stream: Readable.from([bytes]) };
   }
 
   async progress(deviceId: string, updateId: string, body: unknown) {
-    this.requireEnabled();
+    await this.requireUpdateAccess(deviceId,updateId);
+    if (this.pilotEnabled()) {
+      const device = await this.db.lockerDevice.findUnique({where:{id:deviceId}});
+      const update = await this.db.firmwareUpdate.findUnique({where:{id:updateId}});
+      if (!device || !update || !this.localReadingsSafe(device) || (update.requestedBy === 'ota-policy' &&
+          process.env.OTA_AUTO_PAUSED !== 'false')) throw new ConflictException('Activation deferred');
+    }
     if (!isRecord(body) || body.stage !== 'VERIFYING')
       throw new BadRequestException('Invalid OTA progress');
     const now = Date.now();
@@ -253,7 +313,9 @@ export class FirmwareService {
   }
 
   async result(deviceId: string, updateId: string, body: unknown) {
-    this.requireEnabled();
+    // The device may lose the HTTP acknowledgement after the lease was released.
+    // The transaction below still enforces device ownership and exact duplicate results.
+    if (!this.pilotEnabled()) this.requireEnabled();
     const input = isRecord(body) ? body : null;
     const result = input?.result;
     const reasonValue = input?.reason;
@@ -282,6 +344,7 @@ export class FirmwareService {
       });
       if (!update || update.deviceId !== deviceId)
         throw new NotFoundException();
+      if (!this.isEnabled() && !update.routineMaintenance) throw new ForbiddenException();
       if (update.result) {
         if (
           update.result !== result ||
@@ -307,12 +370,23 @@ export class FirmwareService {
           completedAt: new Date(),
         },
       });
+      if (update.routineMaintenance && result === 'UPDATED') {
+        const device = await tx.lockerDevice.findUnique({where:{id:deviceId}});
+        const health = await tx.deviceHealth.findUnique({where:{deviceId}});
+        const event = await tx.deviceEvent.findFirst({where:{deviceId,dedupeKey:'ota-authorize:'+updateId}});
+        const original = event?.details as {boot?:string} | null;
+        if (!health?.bootId || health.offline || !original?.boot || health.bootId === original.boot ||
+            !device || device.firmwareVersion !== firmwareVersion || !this.localReadingsSafe(device))
+          throw new ConflictException('Awaiting verified healthy device observations');
+        await tx.locker.updateMany({where:{id:device.lockerId,maintenanceUpdateId:updateId},data:{maintenanceUpdateId:null}});
+      }
       return { accepted: true };
     });
   }
 
-  async requestUpdate(deviceId: string, body: unknown, actor: string) {
-    this.requireEnabled();
+  async requestUpdate(deviceId: string, body: unknown, actor: string, automatic = false) {
+    const pilot = this.pilotEnabled();
+    if (!pilot) this.requireEnabled();
     const input = isRecord(body) ? body : null;
     const releaseId = input?.releaseId;
     const reasonValue = input?.reason;
@@ -349,11 +423,18 @@ export class FirmwareService {
       )
         throw new ConflictException('Device is disabled or offline');
 
+      if (pilot) {
+        if (!this.localReadingsSafe(device)) throw new ConflictException('Fresh safe observations required');
+        if (automatic && (process.env.OTA_AUTO_PAUSED !== 'false' ||
+          !(device.updatePolicy === 'AUTOMATIC' || (device.updatePolicy === 'SCHEDULED' &&
+            inMaintenancePeriod(new Date(now), device.maintenanceStartUtc, device.maintenanceMinutes, Math.ceil(ttlMs/60000)+5)))))
+          throw new ConflictException('Update policy defers installation');
+      }
       const dashboard = dashboardFamily(device.firmwareVersion);
       const compatible = dashboard
         ? device.actuationEnabled === true &&
           device.maxPulseMs === 5000 &&
-          dashboardWindowDisarmed()
+          (pilot || dashboardWindowDisarmed())
         : device.actuationEnabled === false && device.maxPulseMs === 0;
       if (device.outputState !== 'INACTIVE' || !compatible)
         throw new ConflictException(
@@ -376,6 +457,12 @@ export class FirmwareService {
       )
         throw new ConflictException('Firmware release exceeds configured size');
       await this.releaseFile(release);
+
+      if (pilot) {
+        const installed = /^ota-(?:dashboard-)?([1-9]\d*)-[0-9a-f]{12}$/.exec(device.firmwareVersion);
+        if (!installed || !release.inputDigest || release.buildNumber <= Number(installed[1]))
+          throw new ConflictException('Reviewed newer compatible firmware required');
+      }
 
       const currentRelease = await tx.firmwareRelease.findFirst({
         where: { deviceId, version: device.firmwareVersion },
@@ -410,10 +497,13 @@ export class FirmwareService {
       if (inFlight)
         throw new ConflictException('A firmware update is already in flight');
 
-      return tx.firmwareUpdate.create({
+      if (automatic && await tx.firmwareUpdate.findFirst({where:{deviceId,releaseId:release.id}}))
+        throw new ConflictException('Release already attempted on this device');
+      const authorization = await tx.firmwareUpdate.create({
         data: {
           deviceId,
           releaseId: release.id,
+          ...(pilot ? {routineMaintenance:true} : {}),
           requestedBy: actor,
           reason,
           expiresAt: new Date(now + ttlMs),
@@ -426,6 +516,13 @@ export class FirmwareService {
           expiresAt: true,
         },
       });
+      if (pilot) {
+        const health = await tx.deviceHealth.findUnique({where:{deviceId}});
+        if (!health?.bootId || health.offline) throw new ConflictException('Device boot identity unavailable');
+        await tx.deviceEvent.create({data:{deviceId,type:'OTA_AUTHORIZED',severity:'INFO',
+          dedupeKey:'ota-authorize:'+authorization.id,details:{boot:health.bootId,actor,policy:device.updatePolicy}}});
+      }
+      return authorization;
     });
   }
 

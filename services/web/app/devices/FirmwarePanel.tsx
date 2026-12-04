@@ -24,6 +24,12 @@ type Snapshot = {
   transition: { operation: string; status: string } | null;
   releases: Release[];
   history: Update[];
+  pilot?: boolean;
+  policy?: string;
+  minutes?: number | null;
+  startUtc?: number | null;
+  automaticPaused?: boolean;
+  deferredReason?: string | null;
   outputEvents?: {id:string; at:number; state:string}[];
 };
 
@@ -46,6 +52,9 @@ export default function FirmwarePanel({
   disconnected: boolean;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [policy, setPolicy] = useState("");
+  const [startUtc, setStartUtc] = useState("00:00");
+  const [minutes, setMinutes] = useState(60);
   const [selected, setSelected] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -85,7 +94,7 @@ export default function FirmwarePanel({
     ["QUEUED", "APPLYING"].includes(snapshot.transition.status);
   const disabled =
     busy || disconnected || !!transitioning || reason.trim().length < 10;
-  async function request(operation: "open" | "close" | "install") {
+  async function request(operation: "open" | "close" | "install" | "policy") {
     if (disabled || !snapshot) return;
     setBusy(true);
     setMessage("");
@@ -95,13 +104,15 @@ export default function FirmwarePanel({
         apiUrl(
           "/v1/admin/devices/" +
             encodeURIComponent(id) +
-            (install ? "/firmware-updates" : "/firmware-window"),
+            (install ? "/firmware-updates" : operation === "policy" ? "/firmware-policy" : "/firmware-window"),
         ),
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(
-            install ? { releaseId: selected, reason } : { operation, reason },
+            install ? { releaseId: selected, reason } : operation === "policy"
+              ? { policy, reason, startUtc:Number(startUtc.slice(0,2))*60+Number(startUtc.slice(3)), minutes }
+              : { operation, reason },
           ),
         },
       );
@@ -110,7 +121,7 @@ export default function FirmwarePanel({
       setMessage(
         install
           ? "Installation approved. Waiting for the device."
-          : "Window change requested. Waiting for the controller.",
+          : operation === "policy" ? "Update policy saved." : "Window change requested. Waiting for the controller.",
       );
       setReason("");
     } catch (e) {
@@ -145,6 +156,9 @@ export default function FirmwarePanel({
             <dd>
               {snapshot.releases[0]?.version ?? "No newer compatible release"}
             </dd>
+            <dt>Update policy</dt><dd>{snapshot.policy ?? "MANUAL"}</dd>
+            {snapshot.policy === "SCHEDULED" && snapshot.startUtc != null && <><dt>Daily maintenance</dt>
+              <dd>{String(Math.floor(snapshot.startUtc/60)).padStart(2,"0")}:{String(snapshot.startUtc%60).padStart(2,"0")} UTC · {snapshot.minutes} minutes</dd></>}
             <dt>Staging maintenance window</dt>
             <dd>
               {snapshot.open ? "Open" : "Closed"}
@@ -157,8 +171,8 @@ export default function FirmwarePanel({
           </dl>
           <p>
             {snapshot.eligible
-              ? "Device eligible for supervised installation."
-              : "Installation unavailable until the maintenance and device checks pass."}
+              ? "Device checks passed."
+              : snapshot.deferredReason ?? "Installation unavailable until the maintenance and device checks pass."}
           </p>
           <label>
             Release{" "}
@@ -195,6 +209,21 @@ export default function FirmwarePanel({
               Approve installation
             </button>
           </div>
+          {snapshot.pilot && <details>
+            <summary>Change update policy</summary>
+            <label>Installation policy<select value={policy} onChange={e=>setPolicy(e.target.value)}>
+              <option value="">Choose policy</option><option value="MANUAL">Manual approval</option>
+              <option value="AUTOMATIC">Automatic when safe</option><option value="SCHEDULED">Daily maintenance period</option>
+            </select></label>
+            {policy === "SCHEDULED" && <>
+              <label>Start time (UTC)<input type="time" value={startUtc} onChange={e=>setStartUtc(e.target.value)} /></label>
+              <label>Duration (minutes)<input type="number" min={15} max={1440} value={minutes} onChange={e=>setMinutes(Number(e.target.value))} /></label>
+            </>}
+            {snapshot.automaticPaused && <p>Automatic installation is paused.</p>}
+            <button disabled={disabled || !policy} onClick={()=>{
+              if(window.confirm("Apply this firmware policy to this locker?")) void request("policy");
+            }}>Save policy</button>
+          </details>}
           {snapshot.control && (
             <details>
               <summary>Advanced maintenance</summary>

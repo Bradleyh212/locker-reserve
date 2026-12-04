@@ -242,6 +242,7 @@ export class DevicesService {
       await tx.lockerDevice.update({
         where: { id },
         data: {
+          maintenanceProtocol: b.maintenanceProtocol === 1 && diagnostics?.bootId && stamped ? 1 : 0,
           heartbeatObservedAt: observed,
           ...(preserveDoor ? {} : { doorState: b.doorState, doorObservedAt: observed }),
           lastSeen: new Date(

@@ -46,6 +46,7 @@ def apply_realtime(refs):
 
 
 def window(value, refs):
+    cd.routine_fence(True)
     marker = cd.STATE / 'ota-window.json'
     # Persist the interlock before the first mutation, including a retry after a crash.
     cd.save(marker.name, {'api': refs['api']})
@@ -58,6 +59,7 @@ def window(value, refs):
         raise
     if value == 'false':
         marker.unlink()
+        cd.routine_fence(False)
 
 
 def proxy_config():
@@ -195,6 +197,9 @@ def main():
             images = Path(temp)/'images.json'
             images.write_text(json.dumps({'services': {s: {'image': v} for s,v in record['refs'].items()}}))
             os.environ['STAGING_IMAGES_FILE'] = str(images)
+            guarded = args.operation not in ('open','close','process-window')
+            if guarded:
+                cd.routine_fence(True)
             if args.operation in ('open', 'close'):
                 if args.operation == 'open':
                     cd.verify_apps(record['refs'])
@@ -214,6 +219,8 @@ def main():
                            'Use a direct child of the private OTA backup directory')
                 import firmware_backup
                 firmware_backup.execute(args.operation, args.bundle, record['refs']['api'])
+            if guarded and not (cd.STATE / 'ota-window.json').exists():
+                cd.routine_fence(False)
     print('Maintenance checks passed.')
 
 
