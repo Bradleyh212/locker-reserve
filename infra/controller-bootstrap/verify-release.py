@@ -4,6 +4,7 @@
 A root-owned, short-lived GitHub App token with read-only Actions, deployments
 and contents access provides independent evidence. No checkout or execution.
 """
+import hashlib
 import json
 import re
 import sys
@@ -48,9 +49,17 @@ def verify(sha, run_id, attempt, get, trusted_workflows):
                 for r in reviews))
 
 
-def main():
-    if len(sys.argv) != 4:
-        raise ValueError()
+def verify_digests(sha, refs, run_id, attempt, get):
+    require(len(refs) == 3 and all(re.fullmatch(r'sha256:[a-f0-9]{64}', value) for value in refs))
+    digest = hashlib.sha256(('\n'.join([sha, *refs]) + '\n').encode()).hexdigest()
+    prefix = f'locker-release-{attempt}-'
+    page = get(f'actions/runs/{run_id}/artifacts?per_page=100')
+    require(page['total_count'] == len(page['artifacts']))
+    evidence = [item for item in page['artifacts'] if item['name'].startswith(prefix)]
+    require(len(evidence) == 1 and not evidence[0]['expired'] and evidence[0]['name'] == prefix + digest)
+
+
+def github_reader():
     token = Path('/etc/lockerreserve-bootstrap/github-read-token').read_text().strip()
     require(token and '\n' not in token)
     def get(path):
@@ -63,13 +72,4 @@ def main():
                 return None
         with build_opener(NoRedirect()).open(req, timeout=10) as response:
             return json.load(response)
-    pins = json.loads(Path('/etc/lockerreserve-bootstrap/reviewed-workflows.json').read_text())
-    verify(*sys.argv[1:], get, pins)
-    print('Protected main, CI checks and staging review verified.')
-
-
-if __name__ == '__main__':
-    try:
-        main()
-    except Exception:
-        sys.exit('Release verification failed; controller unchanged.')
+    return get

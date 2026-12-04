@@ -1,4 +1,6 @@
 import copy
+import hashlib
+from unittest.mock import Mock, patch
 import runpy
 import unittest
 from pathlib import Path
@@ -39,6 +41,41 @@ class ReleaseEvidence(unittest.TestCase):
                 data[path][key] = value
                 with self.assertRaises(ValueError):
                     verify(sha, '42', '1', data.__getitem__, self.pins)
+
+    def test_only_one_unexpired_digest_record_from_this_attempt(self):
+        refs = ['sha256:' + value*64 for value in 'abc']
+        value = hashlib.sha256(('\n'.join([sha,*refs])+'\n').encode()).hexdigest()
+        artifact = {'name':'locker-release-1-'+value,'expired':False}
+        def verify(refs, items):
+            policy['verify_digests'](sha,refs,'42','1',lambda _: {'total_count':len(items),'artifacts':items})
+        verify(refs,[artifact])
+        for wrong, items in [(refs,[]),(refs,[artifact,artifact]),(refs,[{**artifact,'expired':True}]),(refs[::-1],[artifact])]:
+            with self.assertRaises(ValueError):
+                verify(wrong,items)
+
+
+class CheckoutPolicy(unittest.TestCase):
+    def setUp(self):
+        self.bootstrap = runpy.run_path(str(Path(__file__).with_name('receive.py')))
+        self.globals = self.bootstrap['sync'].__globals__
+
+    def test_ignores_application_content_and_pins_privileged_changes(self):
+        def digest(*rows):
+            with patch.dict(self.globals,git=Mock(return_value=b'\0'.join(rows))):
+                return self.bootstrap['control_digest'](sha)
+        baseline = b'100644 blob 1\tinfra/staging/compose.yml'
+        self.assertEqual(digest(baseline),digest(baseline,b'100644 blob 2\tservices/web/app/page.tsx'))
+        self.assertNotEqual(digest(baseline),digest(baseline,b'100644 blob 3\tservices/web/.gitattributes'))
+        self.assertNotEqual(digest(baseline),digest(baseline.replace(b'blob 1',b'blob 2')))
+        with self.assertRaises(ValueError):
+            digest(b'120000 blob 3\tservices/web/link')
+
+    def test_dirty_checkout_cannot_switch_or_write_a_journal(self):
+        cd = Mock()
+        with patch.dict(self.globals,git=Mock(return_value=' M file')):
+            with self.assertRaises(ValueError):
+                self.bootstrap['sync'](cd,sha,[])
+        cd.save.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()
