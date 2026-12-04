@@ -180,7 +180,7 @@ export class DevicesService {
       const device = await tx.lockerDevice.findFirst({ where: { id, enabled: true, tokenHash, health: { bootId: sample.boot } } });
       if (!device || sample.at > Date.now() + 2000) return false;
       const created = await tx.deviceEvent.createMany({ skipDuplicates: true, data: [{
-        deviceId: id, type: 'OUTPUT_TRANSITION', dedupeKey: `${id}:output:${sample.boot}:${sample.seq}`,
+        deviceId: id, severity: 'INFO', type: 'OUTPUT_TRANSITION', dedupeKey: `${id}:output:${sample.boot}:${sample.seq}`,
         details: { state: sample.output, at: sample.at, sequence: sample.seq },
       }] });
       if (!created.count || !inObservationWindow(sample.at)) return false;
@@ -225,6 +225,10 @@ export class DevicesService {
           'Door observation timestamp outside freshness window',
         );
       }
+      const outputMs = b.outputObservedAtMs ?? sampled;
+      if (outputMs !== undefined && (!Number.isSafeInteger(outputMs) || !inObservationWindow(outputMs, receivedAt)))
+        throw new BadRequestException('Output observation timestamp outside freshness window');
+      const outputStamp = outputMs === undefined ? null : new Date(outputMs);
       const observed = stamped ? new Date(sampled) : null;
       // The persisted heartbeat clock orders health independently of the reed clock.
       // At rollout lastSeen is the previous heartbeat's conservative lower bound.
@@ -243,8 +247,8 @@ export class DevicesService {
           lastSeen: new Date(
             stamped ? Math.min(receivedAt, sampled) : receivedAt,
           ),
-          ...(!device.outputObservedAt || (observed && observed > device.outputObservedAt) ?
-            { outputState: b.outputState, outputObservedAt: observed } : {}),
+          ...(!device.outputObservedAt || (outputStamp && outputStamp > device.outputObservedAt) ?
+            { outputState: b.outputState, outputObservedAt: outputStamp } : {}),
           firmwareVersion: b.firmwareVersion,
           actuationEnabled: b.actuationEnabled,
           maxPulseMs: b.maxPulseMs,

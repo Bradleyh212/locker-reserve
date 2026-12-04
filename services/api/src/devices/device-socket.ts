@@ -100,7 +100,9 @@ export class DeviceSocket implements OnModuleDestroy {
             if (++outputPending > 16) return socket.close(1013);
             const edge = sample as Parameters<DevicesService['observeOutput']>[2];
             outputWrites = outputWrites.then(async () => {
-              if (current()) await this.devices.observeOutput(device.id, device.tokenHash, edge);
+              if (!current()) return;
+              await this.devices.observeOutput(device.id, device.tokenHash, edge);
+              if (current()) socket.send('out:' + edge.seq);
             }).catch(() => { socket.close(1008); }).finally(() => { outputPending--; });
             return;
           }

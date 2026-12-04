@@ -48,18 +48,21 @@ inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
 }
 inline const char* runSession(esp_transport_handle_t ws) {
   uint32_t lastRead = millis();
+  uint32_t pendingSequence = 0, sentAt = 0;
   if (!sendSample(ws, snapshot())) return "initial_send";
   while (WiFi.status() == WL_CONNECTED) {
     if (millis() - lastRead >= 35000) return "read_idle";
     workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
     OutputEdge edge;
-    if (xQueuePeek(outputs, &edge, 0) == pdTRUE) {
+    if (pendingSequence && millis() - sentAt > 5000) return "output_ack_timeout";
+    if (!pendingSequence && xQueuePeek(outputs, &edge, 0) == pdTRUE) {
       char frame[128];
       int len = snprintf(frame, sizeof(frame), "{\"boot\":\"%s\",\"output\":\"%s\",\"at\":%lld,\"seq\":%lu}",
         boot, edge.active ? "ACTIVE" : "INACTIVE", (long long)edge.at, (unsigned long)edge.sequence);
       const auto opcode = static_cast<ws_transport_opcodes_t>(WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT);
       if (esp_transport_ws_send_raw(ws, opcode, frame, len, 300) != len) return "output_send";
-      xQueueReceive(outputs, &edge, 0);
+      pendingSequence = edge.sequence;
+      sentAt = millis();
     }
     DoorSensor sample;
     if (xQueueReceive(edges, &sample, 0) == pdTRUE && !sendSample(ws, sample)) return "sample_send";
@@ -74,7 +77,12 @@ inline const char* runSession(esp_transport_handle_t ws) {
       lastRead = millis();
       if (opcode == WS_TRANSPORT_OPCODES_TEXT && esp_transport_ws_get_fin_flag(ws) &&
           esp_transport_ws_get_read_payload_len(ws) == n) {
-        if (n == 4 && !memcmp(buf, "wake", 4)) wake.store(true);
+        char ack[16];
+        const int ackLen = snprintf(ack, sizeof(ack), "out:%lu", (unsigned long)pendingSequence);
+        if (pendingSequence && n == ackLen && !memcmp(buf, ack, n)) {
+          xQueueReceive(outputs, &edge, 0);
+          pendingSequence = 0;
+        } else if (n == 4 && !memcmp(buf, "wake", 4)) wake.store(true);
         else if (n == 13 && !memcmp(buf, "ota_available", 13)) firmwareHint.store(true);
         else if (n == 8 && !memcmp(buf, "observed", 8)) ++accepted;
         else if (n == 8 && !memcmp(buf, "rejected", 8)) ++rejected;

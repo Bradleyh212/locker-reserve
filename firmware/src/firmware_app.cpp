@@ -360,6 +360,7 @@ void heartbeat(const locker::DoorSensor& snapshot) {
     (unsigned long)snapshot.stableAt(), (unsigned long)snapshot.sampledAt(), (unsigned long)started);
   cJSON* b = cJSON_CreateObject();
   cJSON_AddNumberToObject(b, "observedAtMs", observedAtMs);
+  cJSON_AddNumberToObject(b, "outputObservedAtMs", sampledTime.tv_sec * 1000.0 + sampledTime.tv_usec / 1000);
 
   cJSON_AddStringToObject(
     b,
