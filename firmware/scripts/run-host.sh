@@ -42,3 +42,8 @@ compiler=${CXX:-c++}
 "$compiler" -std=c++17 -Wall -Wextra -Werror -pedantic -I"$firmware_dir/include" \
   "$firmware_dir/test/ota_enrollment_test.cpp" -o "$firmware_dir/build/ota-enrollment-tests"
 "$firmware_dir/build/ota-enrollment-tests"
+
+"$compiler" -std=c++17 -Wall -Wextra -Werror -pedantic -I"$firmware_dir/include" \
+  -I"$firmware_dir/test/stubs" "$firmware_dir/test/device_live_tls_test.cpp" \
+  -o "$firmware_dir/build/device-live-tls-tests"
+"$firmware_dir/build/device-live-tls-tests" "$firmware_dir/certs/isrg-root-x1.pem" "$firmware_dir/certs/isrg-root-x2.pem"
