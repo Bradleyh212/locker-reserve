@@ -21,6 +21,8 @@ function candidate(directory, family, sha) {
 }
 async function publish(db, sha, directory = '/app/public-firmware') {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw Error('Invalid release SHA');
+  const inputDigest = readFileSync(join(directory, 'input-digest'), 'utf8').trim();
+  if (!/^[a-f0-9]{64}$/.test(inputDigest)) throw Error('Invalid firmware input digest');
   const images = Object.fromEntries(['standard','dashboard'].map(family =>
     [family, candidate(join(directory, family), family, sha)]));
   if (images.standard.build !== images.dashboard.build) throw Error('Mixed firmware builds');
@@ -31,7 +33,9 @@ async function publish(db, sha, directory = '/app/public-firmware') {
     if (image.build <= Number(installed[2])) continue;
     const latest = await db.firmwareRelease.findFirst({where:{deviceId:device.id},orderBy:{buildNumber:'desc'}});
     if (latest && latest.buildNumber > image.build) continue;
-    execFileSync(process.execPath, [join(__dirname,'publish-firmware.cjs'),device.id,image.file,image.hash], {stdio:'inherit'});
+    if (latest?.inputDigest === inputDigest &&
+        Boolean(parse(latest.version)?.[1]) === Boolean(installed[1])) continue;
+    execFileSync(process.execPath, [join(__dirname,'publish-firmware.cjs'),device.id,image.file,image.hash,inputDigest], {stdio:'inherit'});
   }
 }
 if (require.main === module) {

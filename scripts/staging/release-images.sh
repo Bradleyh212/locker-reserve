@@ -48,6 +48,9 @@ if [ "$mode" = publish ]; then
     cp "$input/$name" "$input/SHA256SUMS" "$target/"
     test "$(cat "$target/SHA256SUMS")" = "$(cd "$target" && sha256sum "$name")"
   done
+  # Fingerprint tracked build inputs independently of the changing CI build number.
+  git ls-tree -r "$sha" -- firmware/src firmware/include firmware/certs scripts/ota-build.py scripts/firmware-cloud.py .github/workflows/ci.yml > "$tmp/firmware-inputs"
+  sha256sum "$tmp/firmware-inputs" | cut -d' ' -f1 > "$tmp/services/api/public-firmware/input-digest"
 fi
 for svc in api web migrate; do
   context=api; target=runner

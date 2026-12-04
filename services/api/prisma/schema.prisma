@@ -175,6 +175,7 @@ model FirmwareRelease {
   device LockerDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   version String
   buildNumber Int
+  inputDigest String? @db.Char(64)
   sha256 String @db.Char(64)
   sizeBytes Int
   fileName String

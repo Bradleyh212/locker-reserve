@@ -7,9 +7,9 @@ const path = require('path');
 
 // Input must come from a reviewed CI run for main. A hash alone is not
 // authorization; the trusted operator selects the artifact and target device.
-const [deviceId, imagePath, expectedHash] = process.argv.slice(2);
+const [deviceId, imagePath, expectedHash, inputDigest] = process.argv.slice(2);
 const releaseDirectory = process.env.FIRMWARE_RELEASE_DIR;
-if (!deviceId || !imagePath || !/^[a-f0-9]{64}$/.test(expectedHash || '') ||
+if ((inputDigest !== undefined && !/^[a-f0-9]{64}$/.test(inputDigest)) || !deviceId || !imagePath || !/^[a-f0-9]{64}$/.test(expectedHash || '') ||
     !releaseDirectory || !path.isAbsolute(releaseDirectory)) {
   console.error('Set FIRMWARE_RELEASE_DIR and provide DEVICE_ID APP_BIN EXPECTED_SHA256');
   process.exit(1);
@@ -49,7 +49,7 @@ const db = new PrismaClient();
     try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
     const release = await db.firmwareRelease.upsert({
       where: { deviceId_buildNumber: { deviceId, buildNumber } },
-      create: { deviceId, version, buildNumber, sha256, sizeBytes: image.length, fileName },
+      create: { deviceId, version, buildNumber, inputDigest, sha256, sizeBytes: image.length, fileName },
       update: {},
     });
     if (release.sha256 !== sha256 || release.version !== version)
