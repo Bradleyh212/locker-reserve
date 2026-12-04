@@ -289,6 +289,7 @@ export class DevicesService {
       );
     }
     // Serialize competing requests for this physical device, including across API processes.
+    await tx.$queryRaw`SELECT l.id FROM "Locker" l JOIN "LockerDevice" d ON d."lockerId"=l.id WHERE d.id=${id} FOR SHARE OF l`;
     await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
     const d = await tx.lockerDevice.findUnique({
       where: { id },
@@ -304,6 +305,7 @@ export class DevicesService {
     if (
       !d.enabled ||
       (scope && d.lockerId !== scope.lockerId) ||
+      !!d.locker.maintenanceUpdateId ||
       !d.locker.isActive ||
       !d.actuationEnabled ||
       b.pulseMs > d.maxPulseMs
@@ -397,7 +399,8 @@ export class DevicesService {
 
   async next(id: string) {
     return this.db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT l.id FROM "Locker" l JOIN "LockerDevice" d ON d."lockerId"=l.id WHERE d.id=${id} FOR SHARE OF l`;
+    await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
       const d = await tx.lockerDevice.findUnique({
         where: { id },
         include: {
@@ -410,7 +413,8 @@ export class DevicesService {
       });
       if (
         !d?.enabled ||
-        !d.locker.isActive ||
+        !!d.locker.maintenanceUpdateId ||
+      !d.locker.isActive ||
         !d.actuationEnabled ||
         !d.lastSeen ||
         !isFresh(d.lastSeen) ||

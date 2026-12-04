@@ -410,6 +410,7 @@ export class FirmwareService {
       DEFAULT_MAX_IMAGE_BYTES,
     );
     return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT l.id FROM "Locker" l JOIN "LockerDevice" d ON d."lockerId"=l.id WHERE d.id=${deviceId} FOR UPDATE OF l`;
       await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${deviceId} FOR UPDATE`;
       const device = await tx.lockerDevice.findUnique({
         where: { id: deviceId },
