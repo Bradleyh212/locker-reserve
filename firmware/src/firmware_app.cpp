@@ -877,7 +877,8 @@ void begin() {
 #if OTA_ENABLED
   otaBegin({&prefs, request, []() -> uint32_t { return millis(); },
             []() { return actuator->outputState() == locker::OutputState::Inactive &&
-                          !pendingReport && !reportBlocked && diagnostics.heartbeatAccepted && doorAllowsPulse(); }},
+                          !pendingReport && !reportBlocked && diagnostics.heartbeatAccepted && doorAllowsPulse(); },
+            []() { heartbeat(doorSnapshot()); return diagnostics.heartbeatAccepted; }},
            storageReady, false, false);
 #endif
   Serial.println("Connecting to WiFi");

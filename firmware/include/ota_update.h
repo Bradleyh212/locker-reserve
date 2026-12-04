@@ -14,6 +14,7 @@ struct OtaDependencies {
   OtaRequestFn request;
   OtaMillisFn millisNow;
   OtaIdleFn deviceIdle;
+  bool (*refreshHeartbeat)();
 };
 
 void otaBegin(const OtaDependencies& dependencies, bool storageReady,

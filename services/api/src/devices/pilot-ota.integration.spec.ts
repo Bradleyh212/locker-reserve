@@ -45,6 +45,12 @@ import { FirmwareService } from './firmware.service';
     const manifest = await firmware.next(id,installed);
     expect(manifest?.version).toBe(target);
     const job = manifest!.updateId;
+    const stale = new Date(Date.now() - 16000);
+    await db.lockerDevice.update({where:{id},data:{lastSeen:stale,doorObservedAt:stale,outputObservedAt:stale}});
+    await expect(firmware.progress(id,job,{stage:'VERIFYING'})).rejects.toThrow('Activation deferred');
+    const fresh = new Date();
+    await db.lockerDevice.update({where:{id},data:{lastSeen:fresh,doorObservedAt:fresh,outputObservedAt:fresh}});
+    expect(await firmware.progress(id,job,{stage:'VERIFYING'})).toEqual({accepted:true});
     await expect(db.reservation.create({data:hold})).rejects.toThrow();
     await expect(db.deviceCommand.create({data:{deviceId:id,lockerId:id,requestedBy:'fixture',
       reason:'interlock fixture',expiresAt:until,pulseMs:1}})).rejects.toThrow();

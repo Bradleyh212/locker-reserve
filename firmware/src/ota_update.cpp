@@ -368,6 +368,14 @@ bool download(const locker::FirmwareManifest& manifest, const String& id,
     reportPending(record);
     return false;
   }
+  // Downloading can outlast the freshness window. Sample and report again
+  // after closing the download connection, before asking to activate the slot.
+  if (!deps.refreshHeartbeat || !deps.refreshHeartbeat() || !deps.deviceIdle || !deps.deviceIdle()) {
+    Update.abort();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
+    reportPending(record);
+    return false;
+  }
   String ack;
   if (deps.request(String("/v1/device/firmware/updates/") + id + "/progress",
                    "{\"stage\":\"VERIFYING\"}", ack) != 200) {
