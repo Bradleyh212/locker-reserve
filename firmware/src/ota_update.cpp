@@ -39,6 +39,7 @@ constexpr time_t kTrustedTimeEpoch = 1767225600;
 OtaDependencies deps{};
 bool validated = false;
 bool healthGate = false;
+bool manifestLifecycle = false;
 
 uint32_t healthStarted = 0;
 uint32_t lastManifestPoll = 0;
@@ -166,6 +167,7 @@ int64_t parseUtcMs(const char* value) {
 bool getManifest(String& response, locker::FirmwareManifest& manifest,
                  String& id, String& version, String& hash) {
   cJSON* json = cJSON_Parse(response.c_str());
+  manifestLifecycle = json && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "lifecycle"));
   if (!json) return false;
   cJSON* protocol = cJSON_GetObjectItemCaseSensitive(json, "protocolVersion");
   cJSON* updateId = cJSON_GetObjectItemCaseSensitive(json, "updateId");
@@ -396,12 +398,22 @@ bool download(const locker::FirmwareManifest& manifest, const String& id,
     reportPending(record);
     return false;
   }
+  // A final authorization check is required before selecting the new boot partition.
+  // Older supervised servers only support the VERIFYING checkpoint.
+  if (manifestLifecycle && (deps.request(String("/v1/device/firmware/updates/") + id + "/progress",
+                  "{\"stage\":\"INSTALLING\"}", ack) != 200 || !deps.deviceIdle())) {
+    Update.abort();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
+    return false;
+  }
   if (!Update.end(false)) {
     Update.abort();
     setPending(record, "FAILED", "WRITE_ERROR");
     reportPending(record);
     return false;
   }
+  if (manifestLifecycle)
+    deps.request(String("/v1/device/firmware/updates/") + id + "/progress", "{\"stage\":\"REBOOTING\"}", ack);
   delay(50);
   ESP.restart();
   return true;
@@ -552,6 +564,43 @@ void otaMarkHealthy(bool heartbeatAccepted, bool storageReady,
 void otaCheckHealth() {
 #if OTA_ENABLED
   checkHealth();
+#endif
+}
+
+String otaValidatingUpdate() {
+#if OTA_ENABLED
+  Record record;
+  if (healthGate && deps.preferences && loadRecord(record) &&
+      record.state == locker::OtaRecordState::BootingNew && record.version == FIRMWARE_VERSION) return record.id;
+#endif
+  return "";
+}
+
+bool otaRollbackObserved() {
+#if OTA_ENABLED
+  const auto* other = esp_ota_get_next_update_partition(nullptr);
+  esp_ota_img_states_t state;
+  return other && esp_ota_get_state_partition(other, &state) == ESP_OK &&
+      (state == ESP_OTA_IMG_ABORTED || state == ESP_OTA_IMG_INVALID);
+#else
+  return false;
+#endif
+}
+
+bool otaRecoveryReady() {
+#if OTA_ENABLED
+  if (!validated || healthGate || !deps.preferences) return false;
+  const auto* running = esp_ota_get_running_partition();
+  const auto* nextBoot = esp_ota_get_boot_partition();
+  esp_ota_img_states_t state;
+  if (!running || !nextBoot || running->address != nextBoot->address ||
+      esp_ota_get_state_partition(running, &state) != ESP_OK || state != ESP_OTA_IMG_VALID)
+    return false;
+  if (!deps.preferences->isKey("ota")) return true;
+  Record record;
+  return loadRecord(record) && record.state == locker::OtaRecordState::ResultPending;
+#else
+  return false;
 #endif
 }
 

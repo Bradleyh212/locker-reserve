@@ -25,5 +25,8 @@ void otaMarkHealthy(bool heartbeatAccepted, bool storageReady,
                     bool wifiConnected, bool timeSynced);
 void otaCheckHealth();
 bool otaHealthGateOpen();
+bool otaRecoveryReady();
+bool otaRollbackObserved();
+String otaValidatingUpdate();
 
 }  // namespace locker::firmware

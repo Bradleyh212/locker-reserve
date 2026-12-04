@@ -963,7 +963,12 @@ for (const theme of ["light", "dark"] as const) {
     await page.route("**/firmware-management", route => route.fulfill({json: {
       installed: "ota-dashboard-94-aaaaaaaaaaaa", eligible: false, capable: true,
       transport: "WSS connected", open: false, control: true, transition: null,
-      releases: [{id: "fixture", version: "ota-dashboard-95-bbbbbbbbbbbb"}], history: [],
+      pilot:true, policy:"SCHEDULED", startUtc:120, minutes:45, automaticPaused:true,
+      maintenanceUpdateId:"fixture-update", deferredReason:"Maintenance in progress",
+      releases: [{id: "fixture", version: "ota-dashboard-95-bbbbbbbbbbbb"}],
+      history:[{id:"fixture-update", issuedAt:"2026-12-04T02:00:00Z",expiresAt:"2099-12-04T02:10:00Z",
+        deliveredAt:"2026-12-04T02:01:00Z",progress:"VALIDATING",result:null,resultReason:null,
+        release:{version:"ota-dashboard-95-bbbbbbbbbbbb"}}],
     }}));
     await page.goto("/");
     await page.getByRole("button", {name: theme === "light" ? "Light" : "Dark", exact: true}).click();
@@ -978,6 +983,10 @@ for (const theme of ["light", "dark"] as const) {
     await manage(page).click();
     const panel = page.getByRole("region", {name: "Firmware management"});
     await expect(panel.getByText("WSS connected")).toBeVisible();
+    await expect(panel.getByText(/02:00 UTC/)).toBeVisible();
+    await expect(panel.getByText(/VALIDATING/)).toBeVisible();
+    await panel.getByText("Recovery and reconciliation",{exact:true}).click();
+    await expect(panel.getByRole("button",{name:"Reconcile maintenance"})).toBeDisabled();
     await panel.scrollIntoViewIfNeeded();
     if (process.env.UI_SCREENSHOT_DIR)
       await panel.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,"firmware-"+theme+".png")});

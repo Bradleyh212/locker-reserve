@@ -18,6 +18,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DeviceSocket } from './device-socket';
 import { isFresh } from './device-health';
 import { ONLINE_MS } from './devices.service';
+import { inMaintenancePeriod } from './ota-schedule';
 import { unresolvedCommand } from './command-reconciliation';
 
 const version = (s: string) =>
@@ -37,7 +38,7 @@ export class FirmwareManagementController {
   ) {
     if (req.admin?.role !== 'admin' || !req.admin?.sub)
       throw new ForbiddenException();
-    const device = await this.db.lockerDevice.findUnique({ where: { id } });
+    const device = await this.db.lockerDevice.findUnique({ where: { id },include:{locker:true} });
     if (!device) throw new NotFoundException();
     const [catalog, history, transition, unresolved, outputEvents] = await Promise.all([
       this.db.firmwareRelease.findMany({
@@ -100,9 +101,26 @@ export class FirmwareManagementController {
     });
     const pilot = process.env.OTA_PILOT_ENABLED === 'true' && process.env.OTA_ENABLED !== 'true' &&
       process.env.CUSTOMER_UNLOCK_PULSE_MS === '0' && device.maintenanceProtocol === 1;
+    const now = new Date();
+    const ttl = Number(process.env.OTA_UPDATE_TTL_MS ?? 600000);
+    const intervalEnd = new Date(+now + ttl + 300000);
+    const [reservation, fence] = pilot ? await Promise.all([
+      this.db.reservation.findFirst({where:{lockerId:device.lockerId,startTime:{lt:intervalEnd},endTime:{gt:now},
+        OR:[{status:'CONFIRMED'},{status:'HOLD',expiresAt:{gt:now}}]},select:{id:true}}),
+      this.db.otaDeploymentFence.findUnique({where:{id:1}})
+    ]) : [null,null];
+    const policyDeferral = device.updatePolicy === 'MANUAL' ? null :
+      process.env.OTA_AUTO_PAUSED !== 'false' ? 'Automatic installation is paused' :
+      device.updatePolicy === 'SCHEDULED' && !inMaintenancePeriod(now,device.maintenanceStartUtc,
+        device.maintenanceMinutes,Math.ceil(ttl/60000)+5) ? 'Outside the configured UTC maintenance period' : null;
     const unavailable = !device.enabled || !online ? 'Device offline or disabled' :
       !capability ? 'Firmware capability mismatch' :
       !open && !pilot ? 'Supervised maintenance window closed' :
+      device.locker?.maintenanceUpdateId ? 'Locker maintenance in progress or awaiting recovery' :
+      pilot && !isFresh(device.lastSeen) ? 'Fresh device presence required' :
+      pilot && !releases.length ? 'No newer compatible firmware available' :
+      pilot && (!fence || fence.blocked) ? 'Deployment fence is closed' :
+      reservation ? 'Reservation overlaps the maintenance interval' :
       active ? 'Installation already in progress' : unresolved ? 'Unresolved unlock command' :
       device.outputState !== 'INACTIVE' || (pilot && !isFresh(device.outputObservedAt)) ? 'Fresh inactive output required' :
       pilot && (device.doorState !== 'CLOSED' || !isFresh(device.doorObservedAt)) ? 'Fresh closed door required' : null;
@@ -116,7 +134,8 @@ export class FirmwareManagementController {
       startUtc: device.maintenanceStartUtc,
       minutes: device.maintenanceMinutes,
       pilot,
-      deferredReason: unavailable,
+      maintenanceUpdateId: device.locker?.maintenanceUpdateId,
+      deferredReason: unavailable ?? (pilot ? policyDeferral : null),
       automaticPaused: process.env.OTA_AUTO_PAUSED !== 'false',
       installed: device.firmwareVersion,
       capable: !!family,

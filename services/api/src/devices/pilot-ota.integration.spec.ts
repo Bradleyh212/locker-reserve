@@ -63,6 +63,36 @@ import { FirmwareService } from './firmware.service';
     expect(await firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).toEqual({accepted:true});
     expect(await firmware.result(id,job,{result:'UPDATED',firmwareVersion:target})).toEqual({accepted:true});
     expect((await db.locker.findUniqueOrThrow({where:{id}})).maintenanceUpdateId).toBeNull();
+    for (const outcome of ['EXPIRED','SHA_MISMATCH','DOWNLOAD_ERROR','INTERRUPTED','ROLLED_BACK','LOST_ACK']) {
+      const stamp = new Date();
+      await db.lockerDevice.update({where:{id},data:{firmwareVersion:installed,lastSeen:stamp,doorObservedAt:stamp,outputObservedAt:stamp}});
+      await db.deviceHealth.update({where:{deviceId:id},data:{bootId:'a'.repeat(32)}});
+      const task = await firmware.requestUpdate(id,{releaseId:manifest!.releaseId,reason:'Independent recovery fixture'},'fixture');
+      const attempt = task.id;
+      if (outcome === 'EXPIRED') {
+        await db.firmwareUpdate.update({where:{id:attempt},data:{expiresAt:new Date(0)}});
+      } else {
+        expect((await firmware.next(id,installed))?.updateId).toBe(attempt);
+        if (outcome !== 'LOST_ACK') await firmware.result(id,attempt,{result:'FAILED',reason:outcome,firmwareVersion:installed});
+      }
+      process.env.OTA_PILOT_ENABLED='false';
+      process.env.OTA_AUTO_PAUSED='true';
+      const restarted = new FirmwareService(db as any);
+      await expect(restarted.reconcile(id,attempt,'admin','Recovery fixture evidence')).rejects.toThrow();
+      const observed = new Date(Math.max(Date.now(),task.issuedAt.getTime()+1));
+      const boot = (['ROLLED_BACK','LOST_ACK'].includes(outcome)?'b':'a').repeat(32);
+      const current = outcome === 'LOST_ACK' ? target : installed;
+      await db.deviceHealth.update({where:{deviceId:id},data:{bootId:boot}});
+      await db.lockerDevice.update({where:{id},data:{heartbeatObservedAt:observed,firmwareVersion:current}});
+      await db.deviceEvent.create({data:{deviceId:id,type:'OTA_VALIDATED_BASELINE',severity:'INFO',dedupeKey:'ota-ready:'+attempt,
+        details:{boot,version:current,at:+observed,rollbackObserved:outcome==='ROLLED_BACK'}}});
+      expect(await restarted.reconcile(id,attempt,'admin','Recovery fixture evidence')).toEqual({accepted:true});
+      expect(await restarted.reconcile(id,attempt,'admin','Recovery fixture evidence')).toEqual({accepted:true});
+      if (outcome === 'LOST_ACK')
+        expect(await restarted.result(id,attempt,{result:'UPDATED',firmwareVersion:target})).toEqual({accepted:true});
+      process.env.OTA_PILOT_ENABLED='true';
+      process.env.OTA_AUTO_PAUSED='false';
+    }
   } finally {
     await db.locker.updateMany({where:{id},data:{maintenanceUpdateId:null}});
     await db.deviceCommand.deleteMany({where:{deviceId:id}});

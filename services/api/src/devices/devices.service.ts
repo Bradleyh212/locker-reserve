@@ -255,6 +255,21 @@ export class DevicesService {
           maxPulseMs: b.maxPulseMs,
         },
       });
+      if (observed && diagnostics?.bootId && typeof b.otaValidatingUpdate === 'string' &&
+          /^[a-f0-9-]{36}$/.test(b.otaValidatingUpdate)) {
+        await tx.firmwareUpdate.updateMany({where:{id:b.otaValidatingUpdate,deviceId:id,
+          deliveredAt:{not:null},result:null,release:{version:b.firmwareVersion}},data:{progress:'VALIDATING'}});
+      }
+      if (observed && diagnostics?.bootId && b.otaRecoveryReady === true) {
+        const locker = await tx.locker.findUnique({where:{id:device.lockerId}, select:{maintenanceUpdateId:true}});
+        if (locker?.maintenanceUpdateId) {
+          const dedupeKey = 'ota-ready:' + locker.maintenanceUpdateId;
+          const details = {boot:diagnostics.bootId, version:b.firmwareVersion as string, at:observed.getTime(),rollbackObserved:b.otaRollbackObserved === true};
+          await tx.deviceEvent.upsert({where:{dedupeKey},
+            create:{deviceId:id,dedupeKey,type:'OTA_VALIDATED_BASELINE',severity:'INFO',details},
+            update:{timestamp:new Date(),details}});
+        }
+      }
       return preserveDoor ? { accepted: true, doorAccepted: false } : { accepted: true };
     });
   }

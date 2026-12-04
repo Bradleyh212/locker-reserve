@@ -362,6 +362,12 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   cJSON_AddNumberToObject(b, "observedAtMs", observedAtMs);
 #if OTA_ENABLED
   cJSON_AddNumberToObject(b, "maintenanceProtocol", 1);
+  const String validatingUpdate = locker::firmware::otaValidatingUpdate();
+  if (validatingUpdate.length()) cJSON_AddStringToObject(b, "otaValidatingUpdate", validatingUpdate.c_str());
+  if (locker::firmware::otaRecoveryReady()) {
+    cJSON_AddTrueToObject(b, "otaRecoveryReady");
+    cJSON_AddBoolToObject(b, "otaRollbackObserved", locker::firmware::otaRollbackObserved());
+  }
 #endif
   cJSON_AddNumberToObject(b, "outputObservedAtMs", sampledTime.tv_sec * 1000.0 + sampledTime.tv_usec / 1000);
 
