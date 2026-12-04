@@ -38,7 +38,7 @@ export class FirmwareManagementController {
       throw new ForbiddenException();
     const device = await this.db.lockerDevice.findUnique({ where: { id } });
     if (!device) throw new NotFoundException();
-    const [catalog, history, transition, unresolved] = await Promise.all([
+    const [catalog, history, transition, unresolved, outputEvents] = await Promise.all([
       this.db.firmwareRelease.findMany({
         where: { deviceId: id },
         orderBy: { buildNumber: 'desc' },
@@ -65,6 +65,10 @@ export class FirmwareManagementController {
       }),
       this.db.deviceCommand.count({
         where: { deviceId: id, ...unresolvedCommand },
+      }),
+      this.db.deviceEvent.findMany({
+        where: { deviceId: id, type: 'OUTPUT_TRANSITION' },
+        orderBy: [{timestamp:'desc'}, {id:'desc'}], take: 16, select: {id:true, details:true},
       }),
     ]);
     const family = version(device.firmwareVersion);
@@ -94,6 +98,11 @@ export class FirmwareManagementController {
       },
     });
     return {
+      outputEvents: outputEvents.flatMap(event => {
+        const details = event.details as {at?: number; state?: string} | null;
+        return details && Number.isSafeInteger(details.at) && ['ACTIVE','INACTIVE'].includes(details.state ?? '')
+          ? [{id:event.id, at:details.at!, state:details.state}] : [];
+      }).sort((a,b) => b.at - a.at),
       installed: device.firmwareVersion,
       capable: !!family,
       transport: !online

@@ -24,6 +24,7 @@ type Snapshot = {
   transition: { operation: string; status: string } | null;
   releases: Release[];
   history: Update[];
+  outputEvents?: {id:string; at:number; state:string}[];
 };
 
 function stage(u: Update) {
@@ -204,6 +205,12 @@ export default function FirmwarePanel({
               }}>{snapshot.open ? "Close" : "Open"} staging OTA window</button>
             </details>
           )}
+          {Boolean(snapshot.outputEvents?.length) && <details>
+            <summary>Commanded output history</summary>
+            <ul>{snapshot.outputEvents?.map(edge => <li key={edge.id}>
+              {edge.state === "ACTIVE" ? "Energized" : "Inactive"} · <time>{new Date(edge.at).toISOString()}</time>
+            </li>)}</ul>
+          </details>}
           <h4>Update history</h4>
           {snapshot.history.length ? (
             <ul>

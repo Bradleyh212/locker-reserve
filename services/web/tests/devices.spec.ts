@@ -954,3 +954,31 @@ test("firmware installation needs an explicit compatible selection and audit rea
   await expect(panel.getByRole('status')).toContainText('Waiting for the device');
   expect(approvals).toEqual([{releaseId:'reviewed',reason:'Supervised fixture installation'}]);
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test("firmware review and status panel in " + theme, async ({page}) => {
+    await setup(page);
+    await page.emulateMedia({colorScheme: theme});
+    await page.route("**/firmware-management", route => route.fulfill({json: {
+      installed: "ota-dashboard-94-aaaaaaaaaaaa", eligible: false, capable: true,
+      transport: "WSS connected", open: false, control: true, transition: null,
+      releases: [{id: "fixture", version: "ota-dashboard-95-bbbbbbbbbbbb"}], history: [],
+    }}));
+    await page.goto("/");
+    await page.getByRole("button", {name: theme === "light" ? "Light" : "Dark", exact: true}).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.getByRole("heading",{name:"Dashboard",exact:true}).first()).toBeVisible();
+    await shot(page, "dashboard-" + theme);
+    await page.goto("/lockers");
+    await expect(manage(page)).toBeVisible();
+    await shot(page, "lockers-" + theme);
+    if (process.env.UI_SCREENSHOT_DIR)
+      await card(page).screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,"status-"+theme+".png")});
+    await manage(page).click();
+    const panel = page.getByRole("region", {name: "Firmware management"});
+    await expect(panel.getByText("WSS connected")).toBeVisible();
+    await panel.scrollIntoViewIfNeeded();
+    if (process.env.UI_SCREENSHOT_DIR)
+      await panel.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,"firmware-"+theme+".png")});
+  });
+}

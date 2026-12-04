@@ -649,33 +649,6 @@ function RecentReservationsTable({
 	)
 }
 
-function getChartPoints(
-	data: number[],
-	width: number,
-	height: number,
-	padding: number,
-) {
-	const max = Math.max(...data, 1)
-	const min = Math.min(...data)
-	const spread = Math.max(max - min, 1)
-
-	return data
-		.map((value, index) => {
-			const x =
-				padding +
-				(data.length <= 1
-					? 0
-					: (index / (data.length - 1)) * (width - padding * 2))
-			const y =
-				height -
-				padding -
-				((value - min) / spread) * (height - padding * 2)
-
-			return `${x},${y}`
-		})
-		.join(' ')
-}
-
 function formatChartDate(value: string) {
 	return new Date(`${value}T00:00:00`).toLocaleDateString([], {
 		month: 'short',
