@@ -445,7 +445,7 @@ void otaBegin(const OtaDependencies& dependencies, bool storageReady,
 }
 
 void otaPoll(bool storageReady, bool pendingCommandReport,
-             bool wifiConnected, bool timeSynced) {
+             bool wifiConnected, bool timeSynced, bool hinted) {
 #if !OTA_ENABLED
   (void)storageReady; (void)pendingCommandReport; (void)wifiConnected; (void)timeSynced;
   return;
@@ -459,7 +459,7 @@ void otaPoll(bool storageReady, bool pendingCommandReport,
   }
   if (deps.preferences->isKey("ota")) return;  // unresolved or corrupt journal
   const uint32_t now = deps.millisNow ? deps.millisNow() : millis();
-  if (hasManifestPolled && now - lastManifestPoll < kManifestPollMs) return;
+  if (hasManifestPolled && now - lastManifestPoll < (hinted ? 2000U : kManifestPollMs)) return;
   hasManifestPolled = true;
   lastManifestPoll = now;
   if (!deps.deviceIdle || !deps.deviceIdle()) return;

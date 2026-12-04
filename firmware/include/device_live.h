@@ -9,7 +9,7 @@
 // The socket worker owns its TLS objects. The GPIO sampler only enqueues copies;
 // the command loop consumes a hint and still runs every existing HTTPS check.
 namespace locker::live {
-inline std::atomic<bool> connected{false}, wake{false};
+inline std::atomic<bool> connected{false}, wake{false}, firmwareHint{false};
 inline std::atomic<unsigned> workerStackFree{0};
 inline std::atomic<unsigned> sent{0}, accepted{0}, rejected{0}, serverCoalesced{0}, queueFull{0};
 inline QueueHandle_t edges = nullptr;
@@ -56,6 +56,7 @@ inline const char* runSession(esp_transport_handle_t ws) {
       if (opcode == WS_TRANSPORT_OPCODES_TEXT && esp_transport_ws_get_fin_flag(ws) &&
           esp_transport_ws_get_read_payload_len(ws) == n) {
         if (n == 4 && !memcmp(buf, "wake", 4)) wake.store(true);
+        else if (n == 13 && !memcmp(buf, "ota_available", 13)) firmwareHint.store(true);
         else if (n == 8 && !memcmp(buf, "observed", 8)) ++accepted;
         else if (n == 8 && !memcmp(buf, "rejected", 8)) ++rejected;
         else if (n == 9 && !memcmp(buf, "coalesced", 9)) ++serverCoalesced;
@@ -91,6 +92,7 @@ inline void worker(void*) {
       } else if (esp_transport_connect(ws, host.c_str(), port, 4000) == 0) {
         xQueueReset(edges);
         connected.store(true);
+        firmwareHint.store(true);
         wake.store(true);
         const uint32_t started = millis();
         Serial.println("WSS connected");

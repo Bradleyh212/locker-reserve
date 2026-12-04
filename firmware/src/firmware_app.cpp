@@ -1207,7 +1207,11 @@ void run() {
 
   if (!otaHealthGateOpen() && actuator->outputState() == locker::OutputState::Inactive)
     otaPoll(storageReady, pendingReport || reportBlocked, WiFi.status() == WL_CONNECTED,
-            time(nullptr) >= 1767225600);
+            time(nullptr) >= 1767225600
+#if DEVICE_WSS_ENABLED
+            , locker::live::firmwareHint.exchange(false)
+#endif
+            );
 
   delay(1);
 }

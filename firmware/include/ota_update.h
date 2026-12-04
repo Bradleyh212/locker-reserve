@@ -19,7 +19,7 @@ struct OtaDependencies {
 void otaBegin(const OtaDependencies& dependencies, bool storageReady,
               bool wifiConnected, bool timeSynced);
 void otaPoll(bool storageReady, bool pendingCommandReport,
-             bool wifiConnected, bool timeSynced);
+             bool wifiConnected, bool timeSynced, bool hinted = false);
 void otaMarkHealthy(bool heartbeatAccepted, bool storageReady,
                     bool wifiConnected, bool timeSynced);
 void otaCheckHealth();

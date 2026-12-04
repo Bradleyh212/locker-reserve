@@ -19,13 +19,15 @@ export class DeviceSocket implements OnModuleDestroy {
   isConnected(id: string) {
     return this.sessions.get(id)?.readyState === WebSocket.OPEN;
   }
-  private wake = (id: string) => {
+  private firmwareHint = (id: string) => this.hint(id, 'ota_available');
+  private wake = (id: string) => this.hint(id, 'wake');
+  private hint(id: string, frame: 'wake' | 'ota_available') {
     const socket = this.sessions.get(id);
-    if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 1024) socket.send('wake');
+    if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 1024) socket.send(frame);
   };
   attach(server: Server) {
     if (process.env.DEVICE_WSS_ENABLED !== 'true' || this.attached.has(server)) return;
-    if (!this.attached.size) this.feed.on('locker_wake', this.wake);
+    if (!this.attached.size) this.feed.on('locker_wake', this.wake).on('locker_firmware', this.firmwareHint);
     this.attached.add(server);
     server.on('upgrade', this.upgrade);
   }
@@ -108,7 +110,7 @@ export class DeviceSocket implements OnModuleDestroy {
   };
   onModuleDestroy() {
     for (const server of this.attached) server.off('upgrade', this.upgrade);
-    this.feed.off('locker_wake', this.wake);
+    this.feed.off('locker_wake', this.wake).off('locker_firmware', this.firmwareHint);
     for (const socket of this.sessions.values()) socket.terminate();
     this.server.close();
   }
