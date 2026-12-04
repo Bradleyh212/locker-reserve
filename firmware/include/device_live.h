@@ -1,8 +1,9 @@
 #pragma once
 #include <atomic>
-#include <esp_transport_ssl.h>
+#include <esp_tls.h>
 #include <esp_transport_ws.h>
 #include <sys/time.h>
+#include "device_live_tls.h"
 #include "door_sensor.h"
 
 // The socket worker owns its TLS objects. The GPIO sampler only enqueues copies;
@@ -29,6 +30,32 @@ inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
   const auto textFrame = static_cast<ws_transport_opcodes_t>(WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT);
   return esp_transport_ws_send_raw(ws, textFrame, frame, n, 300) == n;
 }
+inline const char* runSession(esp_transport_handle_t ws) {
+  uint32_t lastRead = millis();
+  if (!sendSample(ws, snapshot())) return "initial_send";
+  while (WiFi.status() == WL_CONNECTED) {
+    if (millis() - lastRead >= 35000) return "read_idle";
+    workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
+    DoorSensor sample;
+    if (xQueueReceive(edges, &sample, 0) == pdTRUE && !sendSample(ws, sample)) return "sample_send";
+    const int ready = esp_transport_poll_read(ws, 20);
+    if (ready < 0) return "poll_error";
+    if (ready > 0) {
+      char buf[24];
+      const int n = esp_transport_read(ws, buf, sizeof(buf), 500);
+      const auto opcode = esp_transport_ws_get_read_opcode(ws);
+      if (opcode == WS_TRANSPORT_OPCODES_CLOSE) return "peer_close";
+      if (n < 0) return "read_error";
+      lastRead = millis();
+      if (n == 4 && opcode == WS_TRANSPORT_OPCODES_TEXT &&
+          esp_transport_ws_get_fin_flag(ws) && esp_transport_ws_get_read_payload_len(ws) == 4 &&
+          !memcmp(buf, "wake", 4)) wake.store(true);
+    }
+    vTaskDelay(1);
+  }
+  return "wifi_lost";
+}
+
 inline void worker(void*) {
   String origin(API_BASE_URL);
   // Only an https origin is accepted, never redirects, paths or userinfo.
@@ -46,37 +73,33 @@ inline void worker(void*) {
     auto tls = esp_transport_ssl_init();
     auto ws = tls ? esp_transport_ws_init(tls) : nullptr;
     if (ws) {
-      esp_transport_ssl_set_cert_data(tls, API_CA_PEM, strlen(API_CA_PEM) + 1);
+      configureWssCa(tls, API_CA_PEM);
       esp_transport_ws_set_path(ws, "/v1/device/live");
-      if (esp_transport_ws_set_headers(ws, headers.c_str()) == ESP_OK &&
-          esp_transport_connect(ws, host.c_str(), port, 4000) == 0) {
+      const auto headerStatus = esp_transport_ws_set_headers(ws, headers.c_str());
+      if (headerStatus != ESP_OK) {
+        Serial.printf("WSS header setup failed code=%d\n", int(headerStatus));
+      } else if (esp_transport_connect(ws, host.c_str(), port, 4000) == 0) {
         xQueueReset(edges);
         connected.store(true);
         wake.store(true);
-        uint32_t started = millis(), lastRead = started;
-        bool ok = sendSample(ws, snapshot());
-        while (ok && WiFi.status() == WL_CONNECTED && millis() - lastRead < 35000) {
-          workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
-          DoorSensor sample;
-          if (xQueueReceive(edges, &sample, 0) == pdTRUE) ok = sendSample(ws, sample);
-          int ready = esp_transport_poll_read(ws, 20);
-          if (ready < 0) break;
-          if (ready > 0) {
-            char buf[24];
-            int n = esp_transport_read(ws, buf, sizeof(buf), 500);
-            if (n < 0 || esp_transport_ws_get_read_opcode(ws) == WS_TRANSPORT_OPCODES_CLOSE) break;
-            lastRead = millis();
-            if (n == 4 && esp_transport_ws_get_read_opcode(ws) == WS_TRANSPORT_OPCODES_TEXT &&
-                esp_transport_ws_get_fin_flag(ws) && esp_transport_ws_get_read_payload_len(ws) == 4 &&
-                !memcmp(buf, "wake", 4)) wake.store(true);
-          }
-          vTaskDelay(1);
-        }
+        const uint32_t started = millis();
+        Serial.println("WSS connected");
+        const char* reason = runSession(ws);
         connected.store(false);
-        if (millis() - started > 30000) backoff = 1000;
+        const uint32_t duration = millis() - started;
+        Serial.printf("WSS disconnected reason=%s session_ms=%lu\n", reason, (unsigned long)duration);
+        if (duration > 30000) backoff = 1000;
+      } else {
+        int tlsCode = 0, verifyFlags = 0;
+        const auto error = esp_tls_get_and_clear_last_error(
+            esp_transport_get_error_handle(tls), &tlsCode, &verifyFlags);
+        Serial.printf("WSS connect failed esp_tls=%d mbedtls=%d verify_flags=0x%x\n",
+                      int(error), tlsCode, unsigned(verifyFlags));
       }
       esp_transport_close(ws);
       esp_transport_destroy(ws);
+    } else {
+      Serial.println("WSS transport allocation failed");
     }
     if (tls) esp_transport_destroy(tls);
     vTaskDelay(pdMS_TO_TICKS(backoff + esp_random() % 500));
