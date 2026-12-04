@@ -66,6 +66,8 @@ jobs:
       - run: npm ci
       - run: npx --no-install prisma generate
       - run: npx --no-install prisma migrate deploy
+      - name: Verify build 94 data survives all seven OTA migrations
+        run: sh ../../scripts/staging/test-build94-upgrade.sh
       - name: Unit and device HTTP/database tests
         run: npm test -- --ci --runInBand
       - name: Application HTTP smoke tests

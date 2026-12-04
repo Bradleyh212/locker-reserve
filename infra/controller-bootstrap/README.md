@@ -24,3 +24,36 @@ The draft implements routine installation behind two root-managed Compose settin
 For a qualified pilot, an administrator selects a device policy and supplies an audit reason. Daily schedules use UTC and reserve the authorization TTL plus a five-minute margin before the window ends. The API checks file integrity, family and build. A database trigger acquires the locker lease in the authorization transaction and rejects conflicting reservations, commands, stale status or a deployment fence. Reservation creation and activation, command insertion and delivery take the same locker lock. Authorization records the initial boot ID. A matching confirmed result, a different healthy boot, the target firmware version and fresh safe observations release the lease. Uncertain results remain blocked for reconciliation; this draft has no operator override for an ambiguous outcome. Deployment or maintenance failures leave the deployment fence closed.
 
 Before rollout, apply the additive migrations in a disposable copy, compare record counts and restore the PostgreSQL and firmware-volume backups together. Exercise duplicate, delayed and lost output acknowledgements, WSS reconnect during pulses, queue exhaustion, scheduled and conflicting reservations, interrupted trials and controller crash recovery. On a supervised bench with 12 V disconnected, verify GPIO transitions, cutoffs, boot identity, journal continuity, WSS/HTTPS fallback and the health handshake. Use a spare board for destructive rollback validation. Powered driver qualification is separate.
+
+### Build 94 transition and interrupted operations
+
+Use an administrator shell on the **disposable rehearsal host first**. The operator must independently approve the full merged SHA, review the privileged diff from build 94, and arrange automatic renewal of the root-only read token before switching the restricted SSH key. Keep the original forced-command entry available for authorized restoration. The first release changes privileged files and therefore requires a one-time installation. Later application-only releases synchronize automatically.
+
+```sh
+set -eu
+: "${REVIEWED_SHA:?export the independently reviewed full merged SHA}"
+root=/opt/lockerreserve-cd
+base=a7a45cf77aeb0a3d61b4da7690a10ab326608eb9
+sudo git -C "$root" fetch origin main
+test "$(sudo git -C "$root" rev-parse origin/main)" = "$REVIEWED_SHA"
+test "$(sudo git -C "$root" rev-parse HEAD)" = "$base"
+test -z "$(sudo git -C "$root" status --porcelain --ignored)"
+sudo git -C "$root" diff "$base" "$REVIEWED_SHA" -- infra scripts .github
+```
+
+After reviewing the diff, verifying a healthy build 94 journal and restoring the paired backup into isolated destinations, install the reviewed tree under the deployment lock. Keep deployments disabled during bootstrap provisioning.
+
+```sh
+sudo flock -n /var/lib/lockerreserve-cd/deploy.lock git -C "$root" checkout --detach "$REVIEWED_SHA"
+sudo install -d -o root -g root -m 0755 /usr/local/lib/lockerreserve-bootstrap
+sudo install -d -o root -g root -m 0700 /etc/lockerreserve-bootstrap
+sudo install -o root -g root -m 0755 "$root"/infra/controller-bootstrap/{receive,verify-release}.py /usr/local/lib/lockerreserve-bootstrap/
+```
+
+Install the independently reviewed pins, externally renewed credential, restricted key and exact sudoers entry described above. Verify the expired credential refuses deployment. Verify both current and rollback control-tree digests. Use the reviewed seven migration directory names, one per line in order, under `/etc/locker-staging/cd-migrations/$REVIEWED_SHA` only after the compatibility drill. Approve a **fresh** environment-gated workflow after the staging preflight. Leave the pilot off and automatic updates paused throughout the first supervised installation. Verify a validated boot, fresh telemetry, dashboard-controlled command compatibility on an unpowered bench and persistent journal before considering enrollment.
+
+If controller synchronization is interrupted after a healthy or rolled-back application journal is recorded, inspect both journals and the running API and web image IDs. A local administrator may run `sudo /usr/local/lib/lockerreserve-bootstrap/receive.py reconcile`. This checks actual image health and the recorded target, then completes the interrupted checkout under the lock. The deployment fence stays closed until a subsequent verified deployment. A migrating, switching or ambiguous journal requires independent investigation of migration history, image IDs and the paired backup. Do not clear the journal to force a retry. To roll back a healthy release use `sudo /usr/local/lib/lockerreserve-bootstrap/receive.py rollback`. Preserve all new customer records. Rehearse with both pinned controller revisions and compatible application images.
+
+### Per-locker reconciliation
+
+Open **Lockers → Manage → Firmware → Recovery and reconciliation**, enter an audit reason and select **Reconcile maintenance**. The server locks the locker, device and exact update and compares its persisted delivery and result with a fresh, authenticated heartbeat from a validated running partition that is also selected for next boot. Trial boots and unfinished journals cannot provide this evidence. A rollback additionally requires an observed invalid or aborted alternate slot. Pausing new installations still permits evidence collection and terminal reports. A missing heartbeat, mismatched version, unresolved command or ambiguous failure keeps that locker in maintenance. Review the recorded OTA_RECONCILED event after success.

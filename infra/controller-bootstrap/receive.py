@@ -71,7 +71,7 @@ def sync(cd, target, allowed):
 def main():
     require(os.geteuid() == 0)
     command = os.environ.get('SSH_ORIGINAL_COMMAND', '')
-    operator = sys.argv[1:] == ['rollback'] and not command
+    operator = not command and sys.argv[1:] in (['rollback'], ['reconcile'])
     require(operator or (len(sys.argv) == 1 and command.startswith('deploy ')))
     context = None if operator else sys.stdin.buffer.readline(64).decode().strip().split()
     require(operator or (len(context) == 2 and all(re.fullmatch(r'[1-9][0-9]{0,19}', x) for x in context)))
@@ -85,6 +85,10 @@ def main():
     os.chdir(ROOT)
     for path in (ROOT/'.git/config', STATE, POLICY/'policy.json', Path(__file__), Path(__file__).with_name('verify-release.py')):
         owned(path)
+    token = POLICY/'github-read-token'
+    if not operator:
+        owned(token)
+        require(token.is_file() and token.stat().st_mode & 0o077 == 0)
     policy = json.loads((POLICY/'policy.json').read_text())
     allowed = policy['control_digests']
     require(git('remote', 'get-url', 'origin') in ('git@github.com:'+SOURCE+'.git', 'https://github.com/'+SOURCE+'.git'))
@@ -94,10 +98,26 @@ def main():
         clean()
         head = git('rev-parse', 'HEAD')
         require(control_digest(head) in allowed)
+        # The installed controller is executed as root. Git content equality alone
+        # cannot protect an otherwise clean file writable by the SSH account.
+        for path in git('ls-files', '-z', raw=True).split(b'\0'):
+            if path and not path.startswith(APPLICATION):
+                owned(ROOT/os.fsdecode(path))
         cd = SimpleNamespace(**runpy.run_path(str(ROOT/'scripts/staging/cd.py')))
         cd.require_closed_window()
         journal = cd.read('release.json')
         require(journal and journal['phase'] in ('healthy','rolled-back'))
+        checkpoint = cd.read('controller-sync.json')
+        interrupted = checkpoint and checkpoint.get('phase') == 'synchronizing'
+        if operator and sys.argv[1] == 'reconcile':
+            require(interrupted and checkpoint.get('target') == journal['active_sha'] and
+                    head in (checkpoint.get('previous'), checkpoint.get('target')))
+            os.environ['RELEASE_ID'] = journal['sha']
+            cd.verify_apps(journal['refs'] if journal['phase']=='healthy' else journal['previous'])
+            cd.routine_fence(True)
+            sync(cd, journal['active_sha'], allowed)
+            return
+        require(not interrupted)
         if operator:
             require(journal['phase']=='healthy' and journal['active_sha']==head)
             target = journal['previous_sha']
