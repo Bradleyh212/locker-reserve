@@ -15,6 +15,7 @@ type Update = {
   release: { version: string };
 };
 type Snapshot = {
+  observedAtMs: number;
   installed: string;
   capable: boolean;
   eligible: boolean;
@@ -34,12 +35,12 @@ type Snapshot = {
   outputEvents?: {id:string; at:number; state:string}[];
 };
 
-function stage(u: Update) {
+function stage(u: Update, observedAtMs: number) {
   if (u.resultReason === "ROLLED_BACK") return "Rollback reported";
   if (u.result) return [u.result, u.resultReason].filter(Boolean).join(" · ");
   if (u.progress) return u.progress;
   if (u.deliveredAt) return "Manifest delivered · awaiting device result";
-  return Date.parse(u.expiresAt) <= Date.now()
+  return Date.parse(u.expiresAt) <= observedAtMs
     ? "Expired before delivery"
     : "Approved · awaiting device";
 }
@@ -80,6 +81,8 @@ export default function FirmwarePanel({
           { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]) });
         if (!r.ok) throw Error();
         const data: Snapshot = await r.json();
+        // Older APIs omit the snapshot timestamp during a rolling upgrade.
+        data.observedAtMs ??= Date.now();
         if (active) setSnapshot(data);
       } catch {
         if (active) setSnapshot(null);
@@ -89,7 +92,8 @@ export default function FirmwarePanel({
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 1000);
-    return () => { active = false; clearInterval(timer); controller.abort(); };
+    const fallback = setInterval(() => { dirty.current = true; void refresh(); }, 10000);
+    return () => { active = false; clearInterval(timer); clearInterval(fallback); controller.abort(); };
   }, [id, retry]);
   const transitioning =
     snapshot?.transition &&
@@ -255,7 +259,7 @@ export default function FirmwarePanel({
             <ul>
               {snapshot.history.map((u) => (
                 <li key={u.id}>
-                  {u.release.version} · {stage(u)}{snapshot.maintenanceUpdateId === u.id && (u.result || Date.parse(u.expiresAt) <= Date.now()) ? " · Recovery required" : ""} ·{" "}
+                  {u.release.version} · {stage(u, snapshot.observedAtMs)}{snapshot.maintenanceUpdateId === u.id && (u.result || Date.parse(u.expiresAt) <= snapshot.observedAtMs) ? " · Recovery required" : ""} ·{" "}
                   {formatDateTime(u.issuedAt)}
                 </li>
               ))}

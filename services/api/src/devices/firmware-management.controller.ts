@@ -125,6 +125,7 @@ export class FirmwareManagementController {
       device.outputState !== 'INACTIVE' || (pilot && !isFresh(device.outputObservedAt)) ? 'Fresh inactive output required' :
       pilot && (device.doorState !== 'CLOSED' || !isFresh(device.doorObservedAt)) ? 'Fresh closed door required' : null;
     return {
+      observedAtMs: now.getTime(),
       outputEvents: outputEvents.flatMap(event => {
         const details = event.details as {at?: number; state?: string} | null;
         return details && Number.isSafeInteger(details.at) && ['ACTIVE','INACTIVE'].includes(details.state ?? '')
