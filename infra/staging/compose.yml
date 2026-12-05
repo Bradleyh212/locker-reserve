@@ -56,8 +56,6 @@ services:
       OTA_WINDOW_CONTROL: "${OTA_WINDOW_CONTROL:-false}"
       ADMIN_SSE_ENABLED: "${ADMIN_SSE_ENABLED:-false}"
       DEVICE_WSS_ENABLED: "${DEVICE_WSS_ENABLED:-false}"
-      OTA_PILOT_ENABLED: ${OTA_PILOT_ENABLED:-false}
-      OTA_AUTO_PAUSED: ${OTA_AUTO_PAUSED:-true}
       OTA_ENABLED: ${OTA_ENABLED:-false}
       FIRMWARE_RELEASE_DIR: /firmware
       NODE_ENV: production

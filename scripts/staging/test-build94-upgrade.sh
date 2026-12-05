@@ -36,5 +36,5 @@ snapshot() {
 before=$(snapshot)
 for path in "$schema"/20261205*/migration.sql; do sql -f "$path"; done
 test "$(snapshot)" = "$before"
-test "$(sql -c "select \"updatePolicy\"='MANUAL' and \"maintenanceProtocol\"=0 and \"outputObservedAt\" is null from \"LockerDevice\"")" = t
-test "$(sql -c 'select blocked from "OtaDeploymentFence" where id=1')" = t
+test "$(sql -c 'select "outputObservedAt" is null from "LockerDevice"')" = t
+test "$(sql -c 'select "inputDigest" is null from "FirmwareRelease"')" = t

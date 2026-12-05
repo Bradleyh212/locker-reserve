@@ -12,35 +12,29 @@ type Update = {
   progress: string | null;
   result: string | null;
   resultReason: string | null;
+  completedAt?: string | null;
   release: { version: string };
 };
 type Snapshot = {
-  observedAtMs: number;
   installed: string;
   capable: boolean;
   eligible: boolean;
   transport: string;
   open: boolean;
+  effectiveOpen?: boolean;
+  latestCompatible?: string | null;
   control: boolean;
-  transition: { operation: string; status: string } | null;
+  transition: { operation: string; status: string; finishedAt?: string | null } | null;
   releases: Release[];
   history: Update[];
-  pilot?: boolean;
-  policy?: string;
-  minutes?: number | null;
-  startUtc?: number | null;
-  automaticPaused?: boolean;
-  maintenanceUpdateId?: string | null;
-  deferredReason?: string | null;
   outputEvents?: {id:string; at:number; state:string}[];
 };
 
-function stage(u: Update, observedAtMs: number) {
-  if (u.resultReason === "ROLLED_BACK") return "Rollback reported";
+function stage(u: Update) {
   if (u.result) return [u.result, u.resultReason].filter(Boolean).join(" · ");
   if (u.progress) return u.progress;
   if (u.deliveredAt) return "Manifest delivered · awaiting device result";
-  return Date.parse(u.expiresAt) <= observedAtMs
+  return Date.parse(u.expiresAt) <= Date.now()
     ? "Expired before delivery"
     : "Approved · awaiting device";
 }
@@ -55,9 +49,6 @@ export default function FirmwarePanel({
   disconnected: boolean;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [policy, setPolicy] = useState("");
-  const [startUtc, setStartUtc] = useState("00:00");
-  const [minutes, setMinutes] = useState(60);
   const [selected, setSelected] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,8 +72,6 @@ export default function FirmwarePanel({
           { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]) });
         if (!r.ok) throw Error();
         const data: Snapshot = await r.json();
-        // Older APIs omit the snapshot timestamp during a rolling upgrade.
-        data.observedAtMs ??= Date.now();
         if (active) setSnapshot(data);
       } catch {
         if (active) setSnapshot(null);
@@ -92,15 +81,16 @@ export default function FirmwarePanel({
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 1000);
-    const fallback = setInterval(() => { dirty.current = true; void refresh(); }, 10000);
+    const fallback = setInterval(() => { dirty.current = true; void refresh(); }, 5000);
     return () => { active = false; clearInterval(timer); clearInterval(fallback); controller.abort(); };
   }, [id, retry]);
   const transitioning =
     snapshot?.transition &&
     ["QUEUED", "APPLYING"].includes(snapshot.transition.status);
+  const effectiveOpen = snapshot?.effectiveOpen ?? snapshot?.open;
   const disabled =
     busy || disconnected || !!transitioning || reason.trim().length < 10;
-  async function request(operation: "open" | "close" | "install" | "policy" | "reconcile") {
+  async function request(operation: "open" | "close" | "install") {
     if (disabled || !snapshot) return;
     setBusy(true);
     setMessage("");
@@ -110,15 +100,13 @@ export default function FirmwarePanel({
         apiUrl(
           "/v1/admin/devices/" +
             encodeURIComponent(id) +
-            (operation === "reconcile" ? "/firmware-updates/" + encodeURIComponent(snapshot.maintenanceUpdateId!) + "/reconcile" : install ? "/firmware-updates" : operation === "policy" ? "/firmware-policy" : "/firmware-window"),
+            (install ? "/firmware-updates" : "/firmware-window"),
         ),
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(
-            install ? { releaseId: selected, reason } : operation === "policy"
-              ? { policy, reason, startUtc:Number(startUtc.slice(0,2))*60+Number(startUtc.slice(3)), minutes }
-              : { operation, reason },
+            install ? { releaseId: selected, reason } : { operation, reason },
           ),
         },
       );
@@ -127,7 +115,7 @@ export default function FirmwarePanel({
       setMessage(
         install
           ? "Installation approved. Waiting for the device."
-          : operation === "reconcile" ? "Device evidence verified. Maintenance resolved." : operation === "policy" ? "Update policy saved." : "Window change requested. Waiting for the controller.",
+          : "Window change requested. Waiting for the controller.",
       );
       setReason("");
     } catch (e) {
@@ -158,16 +146,15 @@ export default function FirmwarePanel({
                 ? "Enrolled firmware"
                 : "Compatible bootstrap required"}
             </dd>
-            <dt>Available update</dt>
+            <dt>Latest compatible firmware</dt>
+            <dd>{snapshot.latestCompatible ?? snapshot.releases[0]?.version ?? "None published"}</dd>
+            <dt>Update availability</dt>
             <dd>
-              {snapshot.releases[0]?.version ?? "No newer compatible release"}
+              {snapshot.releases.length ? "Update available" : "No newer compatible release"}
             </dd>
-            <dt>Update policy</dt><dd>{snapshot.policy ?? "MANUAL"}</dd>
-            {snapshot.policy === "SCHEDULED" && snapshot.startUtc != null && <><dt>Daily maintenance</dt>
-              <dd>{String(Math.floor(snapshot.startUtc/60)).padStart(2,"0")}:{String(snapshot.startUtc%60).padStart(2,"0")} UTC · {snapshot.minutes} minutes</dd></>}
             <dt>Staging maintenance window</dt>
             <dd>
-              {snapshot.open ? "Open" : "Closed"}
+              {transitioning ? "Change pending" : snapshot.open ? "Open" : effectiveOpen ? "Awaiting confirmation" : "Closed"}
               {snapshot.transition &&
                 " · " +
                   snapshot.transition.operation +
@@ -176,10 +163,30 @@ export default function FirmwarePanel({
             </dd>
           </dl>
           <p>
-            {snapshot.deferredReason ?? (snapshot.eligible
-              ? "Device checks passed."
-              : "Installation unavailable until the maintenance and device checks pass.")}
+            {snapshot.eligible
+              ? "Device eligible for supervised installation."
+              : "Installation unavailable until the maintenance and device checks pass."}
           </p>
+          <label>
+            Audit reason{" "}
+            <input
+              value={reason}
+              minLength={10}
+              maxLength={500}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          {snapshot.control && <section aria-label="Maintenance mode">
+            <h4>Maintenance mode</h4>
+            {snapshot.open && snapshot.history[0]?.result === "UPDATED" && snapshot.history[0]?.completedAt &&
+              (!snapshot.transition?.finishedAt || Date.parse(snapshot.history[0].completedAt) >= Date.parse(snapshot.transition.finishedAt)) &&
+              <p>Installation succeeded. Close maintenance mode to resume normal operation.</p>}
+            <button disabled={disabled} onClick={() => {
+              const action = effectiveOpen ? "close" : "open";
+              if (window.confirm(`Confirm ${action} staging OTA maintenance for all lockers?`)) void request(action);
+            }}>{effectiveOpen ? "Close" : "Open"} maintenance mode</button>
+          </section>}
+          <h4>Installation</h4>
           <label>
             Release{" "}
             <select
@@ -194,20 +201,11 @@ export default function FirmwarePanel({
               ))}
             </select>
           </label>
-          <label>
-            Audit reason{" "}
-            <input
-              value={reason}
-              minLength={10}
-              maxLength={500}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </label>
           <div>
             <button
               disabled={
                 disabled ||
-                !snapshot.eligible ||
+                !snapshot.open || !snapshot.eligible ||
                 !snapshot.releases.some((r) => r.id === selected)
               }
               onClick={() => request("install")}
@@ -215,39 +213,6 @@ export default function FirmwarePanel({
               Approve installation
             </button>
           </div>
-          {snapshot.pilot && <details>
-            <summary>Change update policy</summary>
-            <label>Installation policy<select value={policy} onChange={e=>setPolicy(e.target.value)}>
-              <option value="">Choose policy</option><option value="MANUAL">Manual approval</option>
-              <option value="AUTOMATIC">Automatic when safe</option><option value="SCHEDULED">Daily maintenance period</option>
-            </select></label>
-            {policy === "SCHEDULED" && <>
-              <label>Start time (UTC)<input type="time" value={startUtc} onChange={e=>setStartUtc(e.target.value)} /></label>
-              <label>Duration (minutes)<input type="number" min={15} max={1440} value={minutes} onChange={e=>setMinutes(Number(e.target.value))} /></label>
-            </>}
-            {snapshot.automaticPaused && <p>Automatic installation is paused.</p>}
-            <button disabled={disabled || !policy} onClick={()=>{
-              if(window.confirm("Apply this firmware policy to this locker?")) void request("policy");
-            }}>Save policy</button>
-          </details>}
-          {snapshot.control && (
-            <details>
-              <summary>Advanced maintenance</summary>
-              <p>The staging window affects every locker.</p>
-              <button disabled={disabled} onClick={() => {
-                const action = snapshot.open ? "close" : "open";
-                if (window.confirm(`Confirm ${action} staging OTA maintenance for all lockers?`)) void request(action);
-              }}>{snapshot.open ? "Close" : "Open"} staging OTA window</button>
-            </details>
-          )}
-          {snapshot.maintenanceUpdateId && <details>
-            <summary>Recovery and reconciliation</summary>
-            <p>The locker stays in maintenance until the server verifies a fresh healthy boot, closed door, inactive output and a resolved installation.</p>
-            <button disabled={disabled} onClick={() => {
-              if (window.confirm("Verify the device evidence and release this locker only if its update is resolved?"))
-                void request("reconcile");
-            }}>Reconcile maintenance</button>
-          </details>}
           {Boolean(snapshot.outputEvents?.length) && <details>
             <summary>Commanded output history</summary>
             <ul>{snapshot.outputEvents?.map(edge => <li key={edge.id}>
@@ -259,7 +224,7 @@ export default function FirmwarePanel({
             <ul>
               {snapshot.history.map((u) => (
                 <li key={u.id}>
-                  {u.release.version} · {stage(u, snapshot.observedAtMs)}{snapshot.maintenanceUpdateId === u.id && (u.result || Date.parse(u.expiresAt) <= snapshot.observedAtMs) ? " · Recovery required" : ""} ·{" "}
+                  {u.release.version} · {stage(u)} ·{" "}
                   {formatDateTime(u.issuedAt)}
                 </li>
               ))}

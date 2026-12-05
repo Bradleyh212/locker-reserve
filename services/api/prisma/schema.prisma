@@ -22,8 +22,6 @@ model Locker {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  maintenanceUpdateId String? @unique
-  maintenanceUpdate FirmwareUpdate? @relation(fields: [maintenanceUpdateId], references: [id], onDelete: Restrict)
   reservations Reservation[]
   device LockerDevice?
 }
@@ -84,10 +82,6 @@ model LockerDevice {
   tokenHash String @unique
   enabled Boolean @default(true)
   lastSeen DateTime?
-  maintenanceProtocol Int @default(0)
-  updatePolicy String @default("MANUAL")
-  maintenanceStartUtc Int?
-  maintenanceMinutes Int?
   heartbeatObservedAt DateTime?
   doorObservedAt DateTime?
   doorState String @default("UNKNOWN")
@@ -195,8 +189,6 @@ model FirmwareRelease {
 }
 
 model FirmwareUpdate {
-  routineMaintenance Boolean @default(false)
-  maintenanceLocker Locker?
   id String @id @default(uuid())
   deviceId String
   device LockerDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
@@ -225,9 +217,4 @@ model OtaWindowRequest {
   requestedAt DateTime  @default(now()) @db.Timestamptz
   status      String    @default("QUEUED")
   finishedAt  DateTime? @db.Timestamptz
-}
-
-model OtaDeploymentFence {
-  id Int @id
-  blocked Boolean
 }

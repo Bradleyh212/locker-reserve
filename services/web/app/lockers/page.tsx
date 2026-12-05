@@ -175,7 +175,6 @@ function Inventory() {
         </p>
       )}
       <div className={styles.toolbar}>
-        <h2 className="section-title">Locker inventory</h2>
         <label className={styles.search}>
           <Search size={16} />
           <input

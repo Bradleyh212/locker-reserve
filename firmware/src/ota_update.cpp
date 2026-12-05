@@ -576,34 +576,6 @@ String otaValidatingUpdate() {
   return "";
 }
 
-bool otaRollbackObserved() {
-#if OTA_ENABLED
-  const auto* other = esp_ota_get_next_update_partition(nullptr);
-  esp_ota_img_states_t state;
-  return other && esp_ota_get_state_partition(other, &state) == ESP_OK &&
-      (state == ESP_OTA_IMG_ABORTED || state == ESP_OTA_IMG_INVALID);
-#else
-  return false;
-#endif
-}
-
-bool otaRecoveryReady() {
-#if OTA_ENABLED
-  if (!validated || healthGate || !deps.preferences) return false;
-  const auto* running = esp_ota_get_running_partition();
-  const auto* nextBoot = esp_ota_get_boot_partition();
-  esp_ota_img_states_t state;
-  if (!running || !nextBoot || running->address != nextBoot->address ||
-      esp_ota_get_state_partition(running, &state) != ESP_OK || state != ESP_OTA_IMG_VALID)
-    return false;
-  if (!deps.preferences->isKey("ota")) return true;
-  Record record;
-  return loadRecord(record) && record.state == locker::OtaRecordState::ResultPending;
-#else
-  return false;
-#endif
-}
-
 bool otaHealthGateOpen() {
 #if !OTA_ENABLED
   return false;

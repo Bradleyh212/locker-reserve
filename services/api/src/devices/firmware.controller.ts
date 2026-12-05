@@ -107,15 +107,6 @@ export class AdminFirmwareUpdatesController {
     return this.firmware.requestUpdate(id, body, req.admin.sub);
   }
 
-  @Post(':id/firmware-updates/:updateId/reconcile')
-  @HttpCode(200)
-  reconcile(@Param('id') id:string, @Param('updateId') updateId:string, @Body() body:{reason:string},
-    @Req() req:Request & {admin?:{sub?:string;role?:string}}) {
-    if (!req.admin?.sub || req.admin.role !== 'admin' || !process.env.CORS_ORIGIN ||
-        req.headers.origin !== process.env.CORS_ORIGIN || !req.is('application/json')) throw new ForbiddenException();
-    return this.firmware.reconcile(id,updateId,req.admin.sub,body?.reason);
-  }
-
   @Get(':id/firmware-updates')
   list(@Param('id') id: string, @Query('limit') limit?: string) {
     return this.firmware.listUpdates(id, limit);

@@ -51,24 +51,6 @@ jobs:
         env:
           NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ vars.STAGING_STRIPE_PUBLISHABLE_KEY }}
 
-      - name: Bind the published image digests to this run attempt
-        id: evidence
-        env:
-          API: ${{ steps.images.outputs.api }}
-          WEB: ${{ steps.images.outputs.web }}
-          MIGRATE: ${{ steps.images.outputs.migrate }}
-        run: |
-          set -eu
-          printf '%s\n' "$GITHUB_SHA" "$API" "$WEB" "$MIGRATE" > "$RUNNER_TEMP/release-digests"
-          digest=$(sha256sum "$RUNNER_TEMP/release-digests" | cut -d' ' -f1)
-          echo "name=locker-release-$GITHUB_RUN_ATTEMPT-$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ${{ steps.evidence.outputs.name }}
-          path: ${{ runner.temp }}/release-digests
-          if-no-files-found: error
-          retention-days: 14
-
   deploy:
     needs: publish
     if: (inputs.manual && vars.STAGING_MANUAL_ENABLED == 'true') || (github.event_name == 'push' && vars.STAGING_AUTO_ENABLED == 'true')
@@ -109,5 +91,5 @@ jobs:
           fi
           ssh -T -i "$tmp/id" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/hosts" "ubuntu@$HOST" \
-            "deploy $GITHUB_SHA $API $WEB $MIGRATE" <<< "$GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+            "deploy $GITHUB_SHA $API $WEB $MIGRATE"
           printf 'Staging verified at `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

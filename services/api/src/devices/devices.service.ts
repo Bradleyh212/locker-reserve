@@ -242,7 +242,6 @@ export class DevicesService {
       await tx.lockerDevice.update({
         where: { id },
         data: {
-          maintenanceProtocol: b.maintenanceProtocol === 1 && diagnostics?.bootId && stamped ? 1 : 0,
           heartbeatObservedAt: observed,
           ...(preserveDoor ? {} : { doorState: b.doorState, doorObservedAt: observed }),
           lastSeen: new Date(
@@ -259,16 +258,6 @@ export class DevicesService {
           /^[a-f0-9-]{36}$/.test(b.otaValidatingUpdate)) {
         await tx.firmwareUpdate.updateMany({where:{id:b.otaValidatingUpdate,deviceId:id,
           deliveredAt:{not:null},result:null,release:{version:b.firmwareVersion}},data:{progress:'VALIDATING'}});
-      }
-      if (observed && diagnostics?.bootId && b.otaRecoveryReady === true) {
-        const locker = await tx.locker.findUnique({where:{id:device.lockerId}, select:{maintenanceUpdateId:true}});
-        if (locker?.maintenanceUpdateId) {
-          const dedupeKey = 'ota-ready:' + locker.maintenanceUpdateId;
-          const details = {boot:diagnostics.bootId, version:b.firmwareVersion as string, at:observed.getTime(),rollbackObserved:b.otaRollbackObserved === true};
-          await tx.deviceEvent.upsert({where:{dedupeKey},
-            create:{deviceId:id,dedupeKey,type:'OTA_VALIDATED_BASELINE',severity:'INFO',details},
-            update:{timestamp:new Date(),details}});
-        }
       }
       return preserveDoor ? { accepted: true, doorAccepted: false } : { accepted: true };
     });
@@ -304,7 +293,6 @@ export class DevicesService {
       );
     }
     // Serialize competing requests for this physical device, including across API processes.
-    await tx.$queryRaw`SELECT l.id FROM "Locker" l JOIN "LockerDevice" d ON d."lockerId"=l.id WHERE d.id=${id} FOR SHARE OF l`;
     await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
     const d = await tx.lockerDevice.findUnique({
       where: { id },
@@ -320,7 +308,6 @@ export class DevicesService {
     if (
       !d.enabled ||
       (scope && d.lockerId !== scope.lockerId) ||
-      !!d.locker.maintenanceUpdateId ||
       !d.locker.isActive ||
       !d.actuationEnabled ||
       b.pulseMs > d.maxPulseMs
@@ -414,8 +401,7 @@ export class DevicesService {
 
   async next(id: string) {
     return this.db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT l.id FROM "Locker" l JOIN "LockerDevice" d ON d."lockerId"=l.id WHERE d.id=${id} FOR SHARE OF l`;
-    await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
       const d = await tx.lockerDevice.findUnique({
         where: { id },
         include: {
@@ -428,8 +414,7 @@ export class DevicesService {
       });
       if (
         !d?.enabled ||
-        !!d.locker.maintenanceUpdateId ||
-      !d.locker.isActive ||
+        !d.locker.isActive ||
         !d.actuationEnabled ||
         !d.lastSeen ||
         !isFresh(d.lastSeen) ||

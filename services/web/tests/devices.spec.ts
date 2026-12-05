@@ -956,19 +956,47 @@ test("firmware installation needs an explicit compatible selection and audit rea
   expect(approvals).toEqual([{releaseId:'reviewed',reason:'Supervised fixture installation'}]);
 });
 
+test("supervised mode waits for controller acknowledgement and prompts closure after success", async ({page}) => {
+  await setup(page);
+  let applied = false;
+  const writes: unknown[] = [];
+  await page.route("**/firmware-management", route => route.fulfill({json:{
+    installed:"ota-dashboard-94-aaaaaaaaaaaa",capable:true,eligible:applied,open:applied,
+    effectiveOpen:true,control:true,transport:"WSS connected",
+    transition:{operation:"open",status:applied ? "APPLIED" : "APPLYING",finishedAt:"2026-12-04T01:00:00Z"},
+    releases:[{id:"r",version:"ota-dashboard-95-bbbbbbbbbbbb"}],history:applied ? [{
+      id:"u",result:"UPDATED",completedAt:"2026-12-04T02:00:00Z",issuedAt:"2026-12-04T01:15:00Z",
+      release:{version:"ota-dashboard-94-aaaaaaaaaaaa"}}] : []}}));
+  await page.route("**/firmware-window", route => {
+    writes.push(route.request().postDataJSON());return route.fulfill({status:202,json:{status:"QUEUED"}});
+  });
+  await page.goto("/lockers");
+  await manage(page).click();
+  const panel=page.getByRole("region",{name:"Firmware management"});
+  await expect(panel.getByText(/Change pending/)).toBeVisible();
+  await panel.getByLabel("Release",{exact:true}).selectOption("r");
+  await panel.getByLabel("Audit reason").fill("Supervised fixture complete");
+  await expect(panel.getByRole("button",{name:"Approve installation"})).toBeDisabled();
+  applied=true;
+  await expect(panel.getByText(/Installation succeeded/)).toBeVisible({timeout:12000});
+  await expect(panel.getByRole("button",{name:"Approve installation"})).toBeEnabled();
+  page.once("dialog", dialog=>dialog.dismiss());
+  await panel.getByRole("button",{name:"Close maintenance mode"}).click();
+  expect(writes).toEqual([]);
+  page.once("dialog", dialog=>dialog.accept());
+  await panel.getByRole("button",{name:"Close maintenance mode"}).click();
+  await expect(panel.getByRole("status")).toContainText("Waiting for the controller");
+  expect(writes).toEqual([{operation:"close",reason:"Supervised fixture complete"}]);
+});
+
 for (const theme of ["light", "dark"] as const) {
   test("firmware review and status panel in " + theme, async ({page}) => {
     await setup(page);
     await page.emulateMedia({colorScheme: theme});
     await page.route("**/firmware-management", route => route.fulfill({json: {
       installed: "ota-dashboard-94-aaaaaaaaaaaa", eligible: false, capable: true,
-      transport: "WSS connected", open: false, control: true, transition: null,
-      pilot:true, policy:"SCHEDULED", startUtc:120, minutes:45, automaticPaused:true,
-      maintenanceUpdateId:"fixture-update", deferredReason:"Maintenance in progress",
-      releases: [{id: "fixture", version: "ota-dashboard-95-bbbbbbbbbbbb"}],
-      history:[{id:"fixture-update", issuedAt:"2026-12-04T02:00:00Z",expiresAt:"2099-12-04T02:10:00Z",
-        deliveredAt:"2026-12-04T02:01:00Z",progress:"VALIDATING",result:null,resultReason:null,
-        release:{version:"ota-dashboard-95-bbbbbbbbbbbb"}}],
+      transport: "WSS connected", open: true, control: true, transition: {operation:"open",status:"APPLIED"},
+      releases: [{id: "fixture", version: "ota-dashboard-95-bbbbbbbbbbbb"}], history: [{id:"fixture-update",issuedAt:"2026-12-04T02:00:00Z",deliveredAt:"2026-12-04T02:01:00Z",progress:"VALIDATING",result:null,release:{version:"ota-dashboard-95-bbbbbbbbbbbb"}}],
     }}));
     await page.goto("/");
     await page.getByRole("button", {name: theme === "light" ? "Light" : "Dark", exact: true}).click();
@@ -983,10 +1011,6 @@ for (const theme of ["light", "dark"] as const) {
     await manage(page).click();
     const panel = page.getByRole("region", {name: "Firmware management"});
     await expect(panel.getByText("WSS connected")).toBeVisible();
-    await expect(panel.getByText(/02:00 UTC/)).toBeVisible();
-    await expect(panel.getByText(/VALIDATING/)).toBeVisible();
-    await panel.getByText("Recovery and reconciliation",{exact:true}).click();
-    await expect(panel.getByRole("button",{name:"Reconcile maintenance"})).toBeDisabled();
     await panel.scrollIntoViewIfNeeded();
     if (process.env.UI_SCREENSHOT_DIR)
       await panel.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,"firmware-"+theme+".png")});

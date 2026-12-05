@@ -141,3 +141,19 @@ After approval of migration `20261202000000_ota_window`, install the matching ro
 Open requires fresh inactive devices and no unresolved operations. Window transitions block command issuance and firmware approval at the database boundary. Verify the open state after the API reconnects, select one compatible release, enter an audit reason and explicitly approve installation. During maintenance both effective pulse ceilings are zero. VERIFYING is a device report; only its terminal UPDATED confirms the installation. A delivered update without a terminal result needs reconciliation, including after a timeout. Close only after safe completion. The transport label uses the single staging API instance's authenticated socket registry; multi-replica rollout requires shared presence.
 
 For recovery disable the timer and reconcile the release journal, ota-window.json, effective API ceilings, live device state and outstanding updates under the existing operator procedure. A worker crash leaves APPLYING locked; never release it solely because time elapsed. After confirming the actual safe state, a database administrator may mark that specific request FAILED with finishedAt and retain the audit record. Restore the reviewed prior image if needed. To retire the dashboard controls, close the window safely, set OTA_WINDOW_CONTROL=false, recreate the API and disable the timer. Retain the additive audit table.
+
+### PR 36 upgrade from build 94
+
+Keep the existing restricted SSH key, forced command, manual root-owned controller checkout, staging approval and backup procedure described in [the staging CD runbook](../staging-cd.md). The deployment controller and Compose configuration match build 94. Synchronize the reviewed controller checkout manually to the final approved main SHA before the rollout. Restore the paired database and firmware-volume backup to isolated destinations first. Approve exactly these migration names, in order, in the existing root-owned migration approval file for that SHA:
+
+```text
+20261205000000_firmware_hint
+20261205010000_output_observation
+20261205020000_firmware_input_digest
+```
+
+They add post-commit device notifications, an independent output observation timestamp and a nullable firmware input fingerprint. Old rows and old device clients remain supported. Publication after an authorized deployment can make a firmware release available while maintenance is closed. The WSS hint only prompts an authenticated HTTPS manifest poll. Publication, notification and reconnect do not authorize installation.
+
+After an authorized deployment, verify service health and the registered build 94 heartbeat. In **Lockers → Manage → Firmware**, enter an audit reason and request **Open maintenance mode**. Wait for the controller acknowledgement and both effective pulse ceilings to reach zero. Select the eligible release and **Approve installation**. Monitor the actual device result and validated version. After success, enter a reason, choose **Close maintenance mode** and verify closure. Keep the first hardware check supervised with solenoid power disconnected. In case of an uncertain result, inspect the device journal and follow the supervised recovery procedure before closing the window.
+
+The postponed per-locker automatic and UTC-scheduled policies, database maintenance leases and privileged automatic controller synchronization are preserved at `archive/pr36-automatic-ota-controller-sync` (commit `1da588f1d461d28f089c54e8c75acca2ba150afd`). That archive includes the design, isolated tests and operator notes. Its four additional migrations and root bootstrap are outside this rollout.

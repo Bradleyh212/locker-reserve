@@ -244,23 +244,6 @@ def deploy(sha, refs):
     print(f'Staging {sha}: api/web revision verified; db/redis/caddy healthy.')
 
 
-def routine_fence(blocked):
-    # On first upgrade the additive migration creates the row already blocked.
-    if sql("""SELECT to_regclass('"OtaDeploymentFence"') IS NOT NULL""") != 't':
-        return
-    if blocked:
-        sql("""BEGIN;
-            SELECT id FROM "OtaDeploymentFence" WHERE id=1 FOR UPDATE;
-            DO $$ BEGIN
-              IF EXISTS (SELECT FROM "Locker" WHERE "maintenanceUpdateId" IS NOT NULL)
-                THEN RAISE EXCEPTION 'Unresolved per-locker maintenance'; END IF;
-            END $$;
-            UPDATE "OtaDeploymentFence" SET blocked=true WHERE id=1;
-            COMMIT;""")
-    else:
-        sql('UPDATE "OtaDeploymentFence" SET blocked=false WHERE id=1')
-
-
 def require_closed_window():
     require(not (STATE / 'ota-window.json').exists(), 'Close the supervised OTA window before deployment or rollback')
 
@@ -290,13 +273,9 @@ def main():
                     cid = compose('ps', '-q', svc)
                     require(cid and run('docker', 'inspect', '-f', '{{.Image}}', cid) == iid(record['refs'][svc]),
                             'Running release changed; operator reconciliation required')
-            routine_fence(True)
             rollback(record)
         else:
-            main_head(sha)
-            routine_fence(True)
             deploy(sha, refs)
-            routine_fence(False)
 
 
 if __name__ == '__main__':
