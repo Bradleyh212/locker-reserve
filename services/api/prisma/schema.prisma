@@ -85,6 +85,7 @@ model LockerDevice {
   heartbeatObservedAt DateTime?
   doorObservedAt DateTime?
   doorState String @default("UNKNOWN")
+  outputObservedAt DateTime?
   outputState String @default("INACTIVE")
   firmwareVersion String @default("unknown")
   actuationEnabled Boolean @default(false)
@@ -174,6 +175,7 @@ model FirmwareRelease {
   device LockerDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   version String
   buildNumber Int
+  inputDigest String? @db.Char(64)
   sha256 String @db.Char(64)
   sizeBytes Int
   fileName String

@@ -27,6 +27,8 @@ export type Device = {
   snapshotAtMs?: number;
   freshnessMs?: number;
   outputState: string;
+  outputObservedAt?: string | null;
+  outputFresh?: boolean;
   actuationEnabled: boolean;
   maxPulseMs: number;
   locker: { code: string };

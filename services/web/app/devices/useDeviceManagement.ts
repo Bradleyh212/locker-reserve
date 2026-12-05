@@ -52,9 +52,10 @@ export function useDeviceManagement(onInventory?: () => void) {
           };
           const online = fresh(d.lastSeen, d.online);
           const doorFresh = fresh(d.doorObservedAt ?? d.lastSeen, !!d.doorFresh);
-          if (online === d.online && doorFresh === d.doorFresh) return d;
-          return { ...d, online, doorFresh, unlock: { ...d.unlock, allowed: false,
-            blockedReason: online ? "Door observation expired" : "Heartbeat expired" } };
+          const outputFresh = fresh(d.outputObservedAt ?? d.lastSeen, d.outputFresh ?? d.online);
+          if (outputFresh === (d.outputFresh ?? d.online) && online === d.online && doorFresh === d.doorFresh) return d;
+          return { ...d, online, doorFresh, outputFresh, unlock: { ...d.unlock, allowed: false,
+            blockedReason: !online ? "Heartbeat expired" : !doorFresh ? "Door observation expired" : "Output observation expired" } };
         }));
         if (Number.isFinite(next)) expiry.current = setTimeout(publish, Math.ceil(next));
       };

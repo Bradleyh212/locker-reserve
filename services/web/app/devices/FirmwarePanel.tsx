@@ -12,6 +12,7 @@ type Update = {
   progress: string | null;
   result: string | null;
   resultReason: string | null;
+  completedAt?: string | null;
   release: { version: string };
 };
 type Snapshot = {
@@ -20,10 +21,13 @@ type Snapshot = {
   eligible: boolean;
   transport: string;
   open: boolean;
+  effectiveOpen?: boolean;
+  latestCompatible?: string | null;
   control: boolean;
-  transition: { operation: string; status: string } | null;
+  transition: { operation: string; status: string; finishedAt?: string | null } | null;
   releases: Release[];
   history: Update[];
+  outputEvents?: {id:string; at:number; state:string}[];
 };
 
 function stage(u: Update) {
@@ -77,11 +81,13 @@ export default function FirmwarePanel({
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 1000);
-    return () => { active = false; clearInterval(timer); controller.abort(); };
+    const fallback = setInterval(() => { dirty.current = true; void refresh(); }, 5000);
+    return () => { active = false; clearInterval(timer); clearInterval(fallback); controller.abort(); };
   }, [id, retry]);
   const transitioning =
     snapshot?.transition &&
     ["QUEUED", "APPLYING"].includes(snapshot.transition.status);
+  const effectiveOpen = snapshot?.effectiveOpen ?? snapshot?.open;
   const disabled =
     busy || disconnected || !!transitioning || reason.trim().length < 10;
   async function request(operation: "open" | "close" | "install") {
@@ -120,7 +126,7 @@ export default function FirmwarePanel({
     }
   }
   return (
-    <section className={styles.panel} aria-label="Firmware management">
+    <section className={styles.firmwarePanel} aria-label="Firmware management">
       <h3>Firmware</h3>
       {!snapshot ? (
         <p>
@@ -140,13 +146,15 @@ export default function FirmwarePanel({
                 ? "Enrolled firmware"
                 : "Compatible bootstrap required"}
             </dd>
-            <dt>Available update</dt>
+            <dt>Latest compatible firmware</dt>
+            <dd>{snapshot.latestCompatible ?? snapshot.releases[0]?.version ?? "None published"}</dd>
+            <dt>Update availability</dt>
             <dd>
-              {snapshot.releases[0]?.version ?? "No newer compatible release"}
+              {snapshot.releases.length ? "Update available" : "No newer compatible release"}
             </dd>
             <dt>Staging maintenance window</dt>
             <dd>
-              {snapshot.open ? "Open" : "Closed"}
+              {transitioning ? "Change pending" : snapshot.open ? "Open" : effectiveOpen ? "Awaiting confirmation" : "Closed"}
               {snapshot.transition &&
                 " · " +
                   snapshot.transition.operation +
@@ -159,6 +167,26 @@ export default function FirmwarePanel({
               ? "Device eligible for supervised installation."
               : "Installation unavailable until the maintenance and device checks pass."}
           </p>
+          <label>
+            Audit reason{" "}
+            <input
+              value={reason}
+              minLength={10}
+              maxLength={500}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          {snapshot.control && <section aria-label="Maintenance mode">
+            <h4>Maintenance mode</h4>
+            {snapshot.open && snapshot.history[0]?.result === "UPDATED" && snapshot.history[0]?.completedAt &&
+              (!snapshot.transition?.finishedAt || Date.parse(snapshot.history[0].completedAt) >= Date.parse(snapshot.transition.finishedAt)) &&
+              <p>Installation succeeded. Close maintenance mode to resume normal operation.</p>}
+            <button disabled={disabled} onClick={() => {
+              const action = effectiveOpen ? "close" : "open";
+              if (window.confirm(`Confirm ${action} staging OTA maintenance for all lockers?`)) void request(action);
+            }}>{effectiveOpen ? "Close" : "Open"} maintenance mode</button>
+          </section>}
+          <h4>Installation</h4>
           <label>
             Release{" "}
             <select
@@ -173,28 +201,11 @@ export default function FirmwarePanel({
               ))}
             </select>
           </label>
-          <label>
-            Audit reason{" "}
-            <input
-              value={reason}
-              minLength={10}
-              maxLength={500}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </label>
           <div>
-            {snapshot.control && (
-              <button
-                disabled={disabled}
-                onClick={() => request(snapshot.open ? "close" : "open")}
-              >
-                {snapshot.open ? "Close" : "Open"} staging OTA window
-              </button>
-            )}
             <button
               disabled={
                 disabled ||
-                !snapshot.eligible ||
+                !snapshot.open || !snapshot.eligible ||
                 !snapshot.releases.some((r) => r.id === selected)
               }
               onClick={() => request("install")}
@@ -202,6 +213,12 @@ export default function FirmwarePanel({
               Approve installation
             </button>
           </div>
+          {Boolean(snapshot.outputEvents?.length) && <details>
+            <summary>Commanded output history</summary>
+            <ul>{snapshot.outputEvents?.map(edge => <li key={edge.id}>
+              {edge.state === "ACTIVE" ? "Energized" : "Inactive"} · <time>{new Date(edge.at).toISOString()}</time>
+            </li>)}</ul>
+          </details>}
           <h4>Update history</h4>
           {snapshot.history.length ? (
             <ul>

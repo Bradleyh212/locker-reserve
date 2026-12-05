@@ -39,6 +39,7 @@ constexpr time_t kTrustedTimeEpoch = 1767225600;
 OtaDependencies deps{};
 bool validated = false;
 bool healthGate = false;
+bool manifestLifecycle = false;
 
 uint32_t healthStarted = 0;
 uint32_t lastManifestPoll = 0;
@@ -166,6 +167,7 @@ int64_t parseUtcMs(const char* value) {
 bool getManifest(String& response, locker::FirmwareManifest& manifest,
                  String& id, String& version, String& hash) {
   cJSON* json = cJSON_Parse(response.c_str());
+  manifestLifecycle = json && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "lifecycle"));
   if (!json) return false;
   cJSON* protocol = cJSON_GetObjectItemCaseSensitive(json, "protocolVersion");
   cJSON* updateId = cJSON_GetObjectItemCaseSensitive(json, "updateId");
@@ -285,6 +287,12 @@ bool download(const locker::FirmwareManifest& manifest, const String& id,
     reportPending(record);
     return false;
   }
+  if (!deps.deviceIdle || !deps.deviceIdle()) {
+    http.end();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
+    reportPending(record);
+    return false;
+  }
   if (!Update.begin(manifest.sizeBytes, U_FLASH)) {
     http.end();
     setPending(record, "FAILED", "DOWNLOAD_ERROR");
@@ -362,6 +370,14 @@ bool download(const locker::FirmwareManifest& manifest, const String& id,
     reportPending(record);
     return false;
   }
+  // Downloading can outlast the freshness window. Sample and report again
+  // after closing the download connection, before asking to activate the slot.
+  if (!deps.refreshHeartbeat || !deps.refreshHeartbeat() || !deps.deviceIdle || !deps.deviceIdle()) {
+    Update.abort();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
+    reportPending(record);
+    return false;
+  }
   String ack;
   if (deps.request(String("/v1/device/firmware/updates/") + id + "/progress",
                    "{\"stage\":\"VERIFYING\"}", ack) != 200) {
@@ -376,12 +392,28 @@ bool download(const locker::FirmwareManifest& manifest, const String& id,
     reportPending(record);
     return false;
   }
+  if (!deps.deviceIdle || !deps.deviceIdle()) {
+    Update.abort();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
+    reportPending(record);
+    return false;
+  }
+  // A final authorization check is required before selecting the new boot partition.
+  // Older supervised servers only support the VERIFYING checkpoint.
+  if (manifestLifecycle && (deps.request(String("/v1/device/firmware/updates/") + id + "/progress",
+                  "{\"stage\":\"INSTALLING\"}", ack) != 200 || !deps.deviceIdle())) {
+    Update.abort();
+    setPending(record, "REJECTED", "LOCAL_INTERLOCK");
+    return false;
+  }
   if (!Update.end(false)) {
     Update.abort();
     setPending(record, "FAILED", "WRITE_ERROR");
     reportPending(record);
     return false;
   }
+  if (manifestLifecycle)
+    deps.request(String("/v1/device/firmware/updates/") + id + "/progress", "{\"stage\":\"REBOOTING\"}", ack);
   delay(50);
   ESP.restart();
   return true;
@@ -445,7 +477,7 @@ void otaBegin(const OtaDependencies& dependencies, bool storageReady,
 }
 
 void otaPoll(bool storageReady, bool pendingCommandReport,
-             bool wifiConnected, bool timeSynced) {
+             bool wifiConnected, bool timeSynced, bool hinted) {
 #if !OTA_ENABLED
   (void)storageReady; (void)pendingCommandReport; (void)wifiConnected; (void)timeSynced;
   return;
@@ -459,7 +491,7 @@ void otaPoll(bool storageReady, bool pendingCommandReport,
   }
   if (deps.preferences->isKey("ota")) return;  // unresolved or corrupt journal
   const uint32_t now = deps.millisNow ? deps.millisNow() : millis();
-  if (hasManifestPolled && now - lastManifestPoll < kManifestPollMs) return;
+  if (hasManifestPolled && now - lastManifestPoll < (hinted ? 2000U : kManifestPollMs)) return;
   hasManifestPolled = true;
   lastManifestPoll = now;
   if (!deps.deviceIdle || !deps.deviceIdle()) return;
@@ -533,6 +565,15 @@ void otaCheckHealth() {
 #if OTA_ENABLED
   checkHealth();
 #endif
+}
+
+String otaValidatingUpdate() {
+#if OTA_ENABLED
+  Record record;
+  if (healthGate && deps.preferences && loadRecord(record) &&
+      record.state == locker::OtaRecordState::BootingNew && record.version == FIRMWARE_VERSION) return record.id;
+#endif
+  return "";
 }
 
 bool otaHealthGateOpen() {

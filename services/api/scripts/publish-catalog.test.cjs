@@ -50,6 +50,7 @@ test('repeat publication registers one compatible release per enrolled fixture a
       blob.write('LR_OTA_APP:'+version+':2:\0',300);fs.writeFileSync(join(folder,version+'.bin'),blob);
       fs.writeFileSync(join(folder,'SHA256SUMS'),createHash('sha256').update(blob).digest('hex')+'  '+version+'.bin\n');
     }
+    fs.writeFileSync(join(dir,'input-digest'),'b'.repeat(64)+'\n');
     await publish(db,sha,dir);await publish(db,sha,dir);
     const records=await db.firmwareRelease.findMany({where:{deviceId:{in:devices}}});
     assert.equal(records.length,2);
