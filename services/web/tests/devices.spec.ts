@@ -974,7 +974,7 @@ test("supervised mode waits for controller acknowledgement and prompts closure a
   await manage(page).click();
   const panel=page.getByRole("region",{name:"Firmware management"});
   await expect(panel.getByText(/Change pending/)).toBeVisible();
-  await panel.getByLabel("Release",{exact:true}).selectOption("r");
+  await panel.getByRole("combobox",{name:"Release",exact:true}).selectOption("r");
   await panel.getByLabel("Audit reason").fill("Supervised fixture complete");
   await expect(panel.getByRole("button",{name:"Approve installation"})).toBeDisabled();
   applied=true;
