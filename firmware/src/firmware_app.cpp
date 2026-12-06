@@ -360,6 +360,11 @@ void heartbeat(const locker::DoorSensor& snapshot) {
     (unsigned long)snapshot.stableAt(), (unsigned long)snapshot.sampledAt(), (unsigned long)started);
   cJSON* b = cJSON_CreateObject();
   cJSON_AddNumberToObject(b, "observedAtMs", observedAtMs);
+#if OTA_ENABLED
+  const String validatingUpdate = locker::firmware::otaValidatingUpdate();
+  if (validatingUpdate.length()) cJSON_AddStringToObject(b, "otaValidatingUpdate", validatingUpdate.c_str());
+#endif
+  cJSON_AddNumberToObject(b, "outputObservedAtMs", sampledTime.tv_sec * 1000.0 + sampledTime.tv_usec / 1000);
 
   cJSON_AddStringToObject(
     b,
@@ -370,7 +375,7 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   cJSON_AddStringToObject(
     b,
     "outputState",
-    "INACTIVE"
+    actuator->outputState() == locker::OutputState::Active ? "ACTIVE" : "INACTIVE"
   );
 
   cJSON_AddStringToObject(
@@ -685,6 +690,9 @@ void poll() {
     return;
   }
 
+#if DEVICE_WSS_ENABLED
+  locker::live::outputChanged(true);
+#endif
   Serial.println(
     "Output pulse started"
   );
@@ -870,7 +878,8 @@ void begin() {
 #if OTA_ENABLED
   otaBegin({&prefs, request, []() -> uint32_t { return millis(); },
             []() { return actuator->outputState() == locker::OutputState::Inactive &&
-                          !pendingReport && !reportBlocked && diagnostics.heartbeatAccepted; }},
+                          !pendingReport && !reportBlocked && diagnostics.heartbeatAccepted && doorAllowsPulse(); },
+            []() { heartbeat(doorSnapshot()); return diagnostics.heartbeatAccepted; }},
            storageReady, false, false);
 #endif
   Serial.println("Connecting to WiFi");
@@ -1076,6 +1085,9 @@ void run() {
         locker::OutputState::Inactive
     ) {
 
+#if DEVICE_WSS_ENABLED
+      locker::live::outputChanged(false);
+#endif
       outcome =
         (connectionLost || reedInterrupted) ? "FAILED" : "OUTPUT_PULSE_COMPLETED";
 
@@ -1207,7 +1219,11 @@ void run() {
 
   if (!otaHealthGateOpen() && actuator->outputState() == locker::OutputState::Inactive)
     otaPoll(storageReady, pendingReport || reportBlocked, WiFi.status() == WL_CONNECTED,
-            time(nullptr) >= 1767225600);
+            time(nullptr) >= 1767225600
+#if DEVICE_WSS_ENABLED
+            , locker::live::firmwareHint.exchange(false)
+#endif
+            );
 
   delay(1);
 }

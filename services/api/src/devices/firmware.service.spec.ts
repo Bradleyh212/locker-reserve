@@ -84,6 +84,25 @@ describe('firmware OTA service', () => {
     ).rejects.toThrow('Firmware OTA is disabled');
   });
 
+  it('rejects installation while the controller has not confirmed opening', async () => {
+    const original = process.env.OTA_WINDOW_CONTROL;
+    process.env.OTA_WINDOW_CONTROL = 'true';
+    db.$executeRaw = jest.fn();
+    db.otaWindowRequest = { findFirst: jest.fn() };
+    try {
+      for (const transition of [null, {operation:'open',status:'QUEUED'}, {operation:'open',status:'APPLYING'},
+        {operation:'open',status:'FAILED'}, {operation:'close',status:'APPLIED'}]) {
+        db.otaWindowRequest.findFirst.mockResolvedValue(transition);
+        await expect(service.requestUpdate('d', {releaseId:'r',reason:'Supervised test'},'admin'))
+          .rejects.toThrow('Awaiting controller confirmation');
+      }
+      expect(db.firmwareUpdate.create).not.toHaveBeenCalled();
+    } finally {
+      if (original === undefined) delete process.env.OTA_WINDOW_CONTROL;
+      else process.env.OTA_WINDOW_CONTROL = original;
+    }
+  });
+
   it('delivers a compact manifest and marks first delivery', async () => {
     const update = {
       id: 'update-1',

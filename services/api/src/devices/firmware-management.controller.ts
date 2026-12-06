@@ -38,7 +38,7 @@ export class FirmwareManagementController {
       throw new ForbiddenException();
     const device = await this.db.lockerDevice.findUnique({ where: { id } });
     if (!device) throw new NotFoundException();
-    const [catalog, history, transition, unresolved] = await Promise.all([
+    const [catalog, history, transition, unresolved, outputEvents] = await Promise.all([
       this.db.firmwareRelease.findMany({
         where: { deviceId: id },
         orderBy: { buildNumber: 'desc' },
@@ -56,15 +56,20 @@ export class FirmwareManagementController {
           progress: true,
           result: true,
           resultReason: true,
+          completedAt: true,
           release: { select: { version: true } },
         },
       }),
       this.db.otaWindowRequest.findFirst({
         orderBy: { requestedAt: 'desc' },
-        select: { operation: true, status: true },
+        select: { operation: true, status: true, finishedAt:true },
       }),
       this.db.deviceCommand.count({
         where: { deviceId: id, ...unresolvedCommand },
+      }),
+      this.db.deviceEvent.findMany({
+        where: { deviceId: id, type: 'OUTPUT_TRANSITION' },
+        orderBy: [{timestamp:'desc'}, {id:'desc'}], take: 16, select: {id:true, details:true},
       }),
     ]);
     const family = version(device.firmwareVersion);
@@ -77,10 +82,12 @@ export class FirmwareManagementController {
     );
     const online =
       !!device.lastSeen && Date.now() - device.lastSeen.getTime() < ONLINE_MS;
-    const open =
+    const effectiveOpen =
       process.env.OTA_ENABLED === 'true' &&
       process.env.CUSTOMER_UNLOCK_PULSE_MS === '0' &&
       process.env.DEVICE_MAX_PULSE_MS === '0';
+    const control = process.env.OTA_WINDOW_CONTROL === 'true';
+    const open = effectiveOpen && (!control || (transition?.operation === 'open' && transition.status === 'APPLIED'));
     const capability =
       family &&
       (family[1]
@@ -94,6 +101,11 @@ export class FirmwareManagementController {
       },
     });
     return {
+      outputEvents: outputEvents.flatMap(event => {
+        const details = event.details as {at?: number; state?: string} | null;
+        return details && Number.isSafeInteger(details.at) && ['ACTIVE','INACTIVE'].includes(details.state ?? '')
+          ? [{id:event.id, at:details.at!, state:details.state}] : [];
+      }).sort((a,b) => b.at - a.at),
       installed: device.firmwareVersion,
       capable: !!family,
       transport: !online
@@ -102,7 +114,9 @@ export class FirmwareManagementController {
           ? 'WSS connected'
           : 'HTTPS polling fallback',
       open,
-      control: process.env.OTA_WINDOW_CONTROL === 'true',
+      effectiveOpen,
+      control,
+      latestCompatible: catalog.find(r => family && version(r.version)?.[1] === family[1] && version(r.version))?.version ?? null,
       transition,
       releases,
       history,

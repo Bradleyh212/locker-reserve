@@ -94,6 +94,29 @@ suite('device HTTP + PostgreSQL integration', () => {
     if (priorLimit === undefined) delete process.env.DEVICE_MAX_PULSE_MS;
     else process.env.DEVICE_MAX_PULSE_MS = priorLimit;
   });
+  it('keeps both output edges for a short pulse when cutoff arrives first', async () => {
+    const service = app.get(DevicesService);
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const boot = '7'.repeat(32);
+    const at = Date.now() - 2000;
+    await db.deviceHealth.upsert({ where: { deviceId }, create: { deviceId, bootId: boot }, update: { bootId: boot } });
+    const start = { boot, at, seq: 1, output: 'ACTIVE' };
+    const cutoff = { boot, at: at + 200, seq: 2, output: 'INACTIVE' };
+    try {
+      expect(await service.observeOutput(deviceId, tokenHash, cutoff)).toBe(true);
+      expect(await service.observeOutput(deviceId, tokenHash, start)).toBe(false);
+      expect(await service.observeOutput(deviceId, tokenHash, cutoff)).toBe(false);
+      expect(await service.observeOutput(deviceId, tokenHash, { ...start, boot: '6'.repeat(32) })).toBe(false);
+      expect(await db.deviceEvent.count({ where: { deviceId, type: 'OUTPUT_TRANSITION' } })).toBe(2);
+      expect(await db.lockerDevice.findUniqueOrThrow({ where: { id: deviceId } })).toMatchObject({
+        outputState: 'INACTIVE', outputObservedAt: new Date(cutoff.at),
+      });
+    } finally {
+      await db.deviceEvent.deleteMany({ where: { deviceId, type: 'OUTPUT_TRANSITION' } });
+      await db.deviceHealth.delete({ where: { deviceId } });
+      await db.lockerDevice.update({ where: { id: deviceId }, data: { outputObservedAt: null } });
+    }
+  });
   it('orders socket reed observations without renewing heartbeat freshness or capability', async () => {
     const service = app.get(DevicesService);
     const seen = new Date(Date.now() - 8000);

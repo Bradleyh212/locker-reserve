@@ -29,7 +29,7 @@ export class CommitFeed extends EventEmitter implements OnModuleInit, OnModuleDe
     });
     try {
       await client.connect();
-      await client.query('LISTEN locker_wake; LISTEN locker_admin');
+      await client.query('LISTEN locker_wake; LISTEN locker_admin; LISTEN locker_firmware');
       this.ready = this.client === client;
     } catch { lost(); }
   }

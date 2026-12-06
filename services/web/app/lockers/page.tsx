@@ -134,13 +134,10 @@ function Inventory() {
     <main className="page">
       <header className="page-header">
         <div>
-          <p className="eyebrow">Inventory &amp; hardware · {hardware.live ? "Live updates" : hardware.reconnecting ? "Reconnecting" : "Periodic updates"}</p>
+          <p className="eyebrow">{hardware.live ? "Live updates" : hardware.reconnecting ? "Reconnecting" : "Periodic updates"}</p>
           <h1 id="lockers-title" tabIndex={-1} className="page-title">
             Lockers
           </h1>
-          <p className="lede">
-            Manage inventory, devices, and supervised tests.
-          </p>
         </div>
       </header>
       <div className={styles.overview}>
@@ -178,7 +175,6 @@ function Inventory() {
         </p>
       )}
       <div className={styles.toolbar}>
-        <h2 className="section-title">Locker inventory</h2>
         <label className={styles.search}>
           <Search size={16} />
           <input

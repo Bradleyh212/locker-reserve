@@ -193,6 +193,7 @@ export class FirmwareService {
         if (claimed.count !== 1) continue;
       }
       return {
+        lifecycle: true,
         protocolVersion: 1,
         updateId: update.id,
         releaseId: update.releaseId,
@@ -226,12 +227,15 @@ export class FirmwareService {
     if (!allowed || !mayDeliver(installed, update.release.version))
       throw new NotFoundException();
     const bytes = await this.releaseFile(update.release);
+    await this.db.firmwareUpdate.updateMany({where:{id:updateId,deviceId,result:null,progress:null},
+      data:{progress:'DOWNLOADING'}});
     return { sizeBytes: bytes.length, stream: Readable.from([bytes]) };
   }
 
   async progress(deviceId: string, updateId: string, body: unknown) {
     this.requireEnabled();
-    if (!isRecord(body) || body.stage !== 'VERIFYING')
+    const stages = ['DOWNLOADING','VERIFYING','INSTALLING','REBOOTING'];
+    if (!isRecord(body) || typeof body.stage !== 'string' || !stages.slice(1).includes(body.stage))
       throw new BadRequestException('Invalid OTA progress');
     const now = Date.now();
     const graceMs = this.configuredNumber(
@@ -242,11 +246,12 @@ export class FirmwareService {
       where: {
         id: updateId,
         deviceId,
+        OR:[{progress:null},{progress:{in:stages.slice(0,stages.indexOf(body.stage)+1)}}],
         expiresAt: { gt: new Date(now) },
         deliveredAt: { gt: new Date(now - graceMs) },
         result: null,
       },
-      data: { progress: 'VERIFYING' },
+      data: { progress: body.stage },
     });
     if (!changed.count) throw new NotFoundException();
     return { accepted: true };
@@ -336,6 +341,13 @@ export class FirmwareService {
       DEFAULT_MAX_IMAGE_BYTES,
     );
     return this.db.$transaction(async (tx) => {
+      if (process.env.OTA_WINDOW_CONTROL === 'true') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(180131020)`;
+        const latest = await tx.otaWindowRequest.findFirst({orderBy:{requestedAt:'desc'}});
+        if (latest?.operation !== 'open' || latest.status !== 'APPLIED')
+          throw new ConflictException('Awaiting controller confirmation of the maintenance window');
+      }
+
       await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${deviceId} FOR UPDATE`;
       const device = await tx.lockerDevice.findUnique({
         where: { id: deviceId },

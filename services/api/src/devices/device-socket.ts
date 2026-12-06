@@ -19,13 +19,15 @@ export class DeviceSocket implements OnModuleDestroy {
   isConnected(id: string) {
     return this.sessions.get(id)?.readyState === WebSocket.OPEN;
   }
-  private wake = (id: string) => {
+  private firmwareHint = (id: string) => this.hint(id, 'ota_available');
+  private wake = (id: string) => this.hint(id, 'wake');
+  private hint(id: string, frame: 'wake' | 'ota_available') {
     const socket = this.sessions.get(id);
-    if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 1024) socket.send('wake');
+    if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 1024) socket.send(frame);
   };
   attach(server: Server) {
     if (process.env.DEVICE_WSS_ENABLED !== 'true' || this.attached.has(server)) return;
-    if (!this.attached.size) this.feed.on('locker_wake', this.wake);
+    if (!this.attached.size) this.feed.on('locker_wake', this.wake).on('locker_firmware', this.firmwareHint);
     this.attached.add(server);
     server.on('upgrade', this.upgrade);
   }
@@ -70,6 +72,8 @@ export class DeviceSocket implements OnModuleDestroy {
           }
         };
         let frames = 0;
+        let outputPending = 0;
+        let outputWrites = Promise.resolve();
         socket.on('error', () => socket.terminate());
         socket.on('pong', () => { alive = true; });
         const ping = setInterval(() => {
@@ -92,6 +96,16 @@ export class DeviceSocket implements OnModuleDestroy {
           counts.received++;
           let sample: unknown;
           try { sample = JSON.parse(raw.toString()); } catch { return socket.close(1008); }
+          if (sample && typeof sample === 'object' && 'output' in sample) {
+            if (++outputPending > 16) return socket.close(1013);
+            const edge = sample as Parameters<DevicesService['observeOutput']>[2];
+            outputWrites = outputWrites.then(async () => {
+              if (!current()) return;
+              await this.devices.observeOutput(device.id, device.tokenHash, edge);
+              if (current()) socket.send('out:' + edge.seq);
+            }).catch(() => { socket.close(1008); }).finally(() => { outputPending--; });
+            return;
+          }
           if (!isDoorObservation(sample)) return socket.close(1008);
           if (!inObservationWindow(sample.at)) return reply('rejected');
           if (!writing) { void drain(sample); return; }
@@ -101,6 +115,7 @@ export class DeviceSocket implements OnModuleDestroy {
           if (latest) reply('coalesced');
           latest = sample;
         });
+        if (req.headers['x-locker-output'] === '1') socket.send('output_v1');
         this.wake(device.id); // Resynchronize via authenticated GET even if a hint was lost.
       });
     } catch { stream.destroy(); }
@@ -108,7 +123,7 @@ export class DeviceSocket implements OnModuleDestroy {
   };
   onModuleDestroy() {
     for (const server of this.attached) server.off('upgrade', this.upgrade);
-    this.feed.off('locker_wake', this.wake);
+    this.feed.off('locker_wake', this.wake).off('locker_firmware', this.firmwareHint);
     for (const socket of this.sessions.values()) socket.terminate();
     this.server.close();
   }

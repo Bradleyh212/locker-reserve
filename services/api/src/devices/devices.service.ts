@@ -76,6 +76,7 @@ export class DevicesService {
         doorObservedAt: true,
         doorState: true,
         outputState: true,
+        outputObservedAt: true,
         firmwareVersion: true,
         actuationEnabled: true,
         maxPulseMs: true,
@@ -119,7 +120,7 @@ export class DevicesService {
                 ? 'Physical activation disabled on server'
                 : !d.actuationEnabled || d.maxPulseMs <= 0
                   ? 'Physical activation disabled on device'
-                  : d.outputState !== 'INACTIVE'
+                  : (!isFresh(d.outputObservedAt ?? d.lastSeen) || d.outputState !== 'INACTIVE')
                     ? 'Output is not inactive'
                     : d._count.commands > 0
                       ? 'Previous command pending or unresolved; inspect before retrying'
@@ -134,6 +135,7 @@ export class DevicesService {
         unresolvedCommandCount: _count.commands,
         online,
         doorFresh,
+        outputFresh: isFresh(d.outputObservedAt ?? d.lastSeen, now),
         snapshotAtMs: now,
         freshnessMs: freshnessMs(),
         unlock: {
@@ -166,6 +168,27 @@ export class DevicesService {
         data: { doorObservedAt: stamp, doorState: data.state },
       });
       return updated.count === 1;
+    });
+  }
+
+  async observeOutput(id: string, tokenHash: string, sample: { boot: string; at: number; output: string; seq: number }) {
+    if (!/^[a-f0-9]{32}$/.test(sample.boot) || !Number.isSafeInteger(sample.at) ||
+        !Number.isSafeInteger(sample.seq) || sample.seq < 1 || sample.seq > 0xffffffff ||
+        !['ACTIVE', 'INACTIVE'].includes(sample.output)) throw new BadRequestException();
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
+      const device = await tx.lockerDevice.findFirst({ where: { id, enabled: true, tokenHash, health: { bootId: sample.boot } } });
+      if (!device || sample.at > Date.now() + 2000) return false;
+      const created = await tx.deviceEvent.createMany({ skipDuplicates: true, data: [{
+        deviceId: id, severity: 'INFO', type: 'OUTPUT_TRANSITION', dedupeKey: `${id}:output:${sample.boot}:${sample.seq}`,
+        details: { state: sample.output, at: sample.at, sequence: sample.seq },
+      }] });
+      if (!created.count || !inObservationWindow(sample.at)) return false;
+      const watermark = device.outputObservedAt ?? device.lastSeen;
+      if (watermark && (sample.at < watermark.getTime() ||
+          (sample.at === watermark.getTime() && sample.output !== 'INACTIVE'))) return false;
+      await tx.lockerDevice.update({ where: { id }, data: { outputObservedAt: new Date(sample.at), outputState: sample.output } });
+      return true;
     });
   }
 
@@ -202,6 +225,10 @@ export class DevicesService {
           'Door observation timestamp outside freshness window',
         );
       }
+      const outputMs = b.outputObservedAtMs ?? sampled;
+      if (outputMs !== undefined && (!Number.isSafeInteger(outputMs) || !inObservationWindow(outputMs, receivedAt)))
+        throw new BadRequestException('Output observation timestamp outside freshness window');
+      const outputStamp = outputMs === undefined ? null : new Date(outputMs);
       const observed = stamped ? new Date(sampled) : null;
       // The persisted heartbeat clock orders health independently of the reed clock.
       // At rollout lastSeen is the previous heartbeat's conservative lower bound.
@@ -220,12 +247,18 @@ export class DevicesService {
           lastSeen: new Date(
             stamped ? Math.min(receivedAt, sampled) : receivedAt,
           ),
-          outputState: b.outputState,
+          ...(!device.outputObservedAt || (outputStamp && outputStamp > device.outputObservedAt) ?
+            { outputState: b.outputState, outputObservedAt: outputStamp } : {}),
           firmwareVersion: b.firmwareVersion,
           actuationEnabled: b.actuationEnabled,
           maxPulseMs: b.maxPulseMs,
         },
       });
+      if (observed && diagnostics?.bootId && typeof b.otaValidatingUpdate === 'string' &&
+          /^[a-f0-9-]{36}$/.test(b.otaValidatingUpdate)) {
+        await tx.firmwareUpdate.updateMany({where:{id:b.otaValidatingUpdate,deviceId:id,
+          deliveredAt:{not:null},result:null,release:{version:b.firmwareVersion}},data:{progress:'VALIDATING'}});
+      }
       return preserveDoor ? { accepted: true, doorAccepted: false } : { accepted: true };
     });
   }
@@ -284,7 +317,7 @@ export class DevicesService {
       !d.lastSeen ||
       !isFresh(d.lastSeen) ||
       !isFresh(d.doorObservedAt ?? d.lastSeen) ||
-      d.outputState !== 'INACTIVE' ||
+      (!isFresh(d.outputObservedAt ?? d.lastSeen) || d.outputState !== 'INACTIVE') ||
       d.doorState !== 'CLOSED'
     )
       throw new ConflictException(
@@ -387,7 +420,7 @@ export class DevicesService {
         !isFresh(d.lastSeen) ||
         !isFresh(d.doorObservedAt ?? d.lastSeen) ||
         d.doorState !== 'CLOSED' ||
-        d.outputState !== 'INACTIVE'
+        (!isFresh(d.outputObservedAt ?? d.lastSeen) || d.outputState !== 'INACTIVE')
       )
         return null;
       const c = await tx.deviceCommand.findFirst({

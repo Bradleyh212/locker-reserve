@@ -13,11 +13,12 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
   const old = process.env.DEVICE_WSS_ENABLED;
   process.env.DEVICE_WSS_ENABLED = 'true';
   const feed = new CommitFeed();
+  const observeOutput = jest.fn().mockResolvedValue(true);
   const observeDoor = jest.fn().mockResolvedValue(true);
   const gateway = new DeviceSocket({ authenticate: async (h: string) => {
     if (!['Bearer a', 'Bearer b'].includes(h)) throw Error();
     return { id: h.slice(-1), tokenHash: 'fixture' };
-  }, observeDoor } as any, feed);
+  }, observeDoor, observeOutput } as any, feed);
   const dir = mkdtempSync(join(tmpdir(), 'locker-wss-test-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
@@ -39,6 +40,14 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
     const next = once(a, 'message');
     feed.emit('locker_wake', 'a');
     expect(String((await next)[0])).toBe('wake');
+    const firmware = once(a, 'message');
+    feed.emit('locker_firmware', 'a');
+    expect(String((await firmware)[0])).toBe('ota_available');
+    const edge = {boot:'a'.repeat(32), at:Date.now(), seq:17, output:'INACTIVE'};
+    const stored = once(a, 'message');
+    a.send(JSON.stringify(edge));
+    expect(String((await stored)[0])).toBe('out:17');
+    expect(observeOutput).toHaveBeenCalledWith('a', 'fixture', edge);
     const replaced = once(a, 'close');
     const again = open('a');
     await Promise.all([replaced, once(again, 'message')]);
