@@ -54,9 +54,11 @@ export default function DeviceStatus({
         <div
           key={label}
           className={styles.reading}
+          tabIndex={label === "Solenoid" && large ? 0 : undefined}
+          aria-description={label === "Solenoid" ? "Device-reported GPIO output. Coil current and latch position are unverified." : undefined}
           title={
             label === "Solenoid"
-              ? "Last device-reported solenoid output; not a live pulse confirmation or proof of latch position"
+              ? "Device-reported GPIO output. Coil current and latch position are unverified."
               : undefined
           }
         >

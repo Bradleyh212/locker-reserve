@@ -184,7 +184,7 @@ test("drawer traps focus, restores it, and expands only returned history", async
   await expect(close).toBeFocused();
   await expect(dialog.locator("li")).toHaveCount(3);
   await dialog.getByRole("button", { name: "Show more" }).click();
-  await expect(dialog.locator("li")).toHaveCount(5);
+  await expect(dialog.locator("li")).toHaveCount(10);
   await dialog.getByRole("button", { name: "Show less" }).click();
   await expect(dialog.locator("li")).toHaveCount(3);
   await expect(
@@ -259,7 +259,7 @@ test("one poll updates card and open drawer; failure disables controls and readi
   s.bad = true;
   await page.clock.fastForward(3001);
   await expect(d.getByText("No fresh heartbeat")).toBeVisible();
-  await expect(d.getByText("Unknown", { exact: true })).toHaveCount(2);
+  await expect(d.getByRole("region",{name:"Live device status"}).getByText("Unknown", { exact: true })).toHaveCount(2);
   s.bad = false;
   s.devices[0].online = true;
   await page.clock.fastForward(3001);
@@ -283,7 +283,7 @@ test("keeps fresh readings through a browser failure and expires the door indepe
   await expect(panel.getByRole("spinbutton")).toHaveCount(0);
   await page.clock.fastForward(3100);
   await expect(panel.getByText("Last reported online", {exact:true})).toBeVisible();
-  await expect(panel.getByText("Unknown", {exact:true})).toHaveCount(1);
+  await expect(panel.getByRole("region",{name:"Live device status"}).getByText("Unknown", {exact:true})).toHaveCount(1);
   await page.clock.fastForward(9500);
   await expect(panel.getByText("No fresh heartbeat")).toBeVisible();
   expect(state.posts).toEqual([]);
@@ -758,9 +758,9 @@ test("Solenoid uses Zap in cards, table and drawer and preserves status order", 
   await expect(card(page).getByText("Driver", { exact: true })).toHaveCount(0);
   await manage(page).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.locator("dt")).toHaveText(["Connection", "Door", "Solenoid"]);
+  await expect(dialog.getByRole("region",{name:"Live device status"}).locator("dt")).toHaveText(["Connection", "Door", "Solenoid"]);
   await expect(dialog.locator("svg.lucide-zap")).toHaveCount(1);
-  await expect(dialog.getByText(/Solenoid shows the last device-reported output/)).toBeVisible();
+  await expect(dialog.getByTitle(/Device-reported GPIO output/)).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Table", exact: true }).click();
   await expect(page.getByRole("columnheader", { name: "Solenoid", exact: true })).toBeVisible();
@@ -928,6 +928,18 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   state.devices[0].doorState = 'CLOSED';
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'snapshot'})));
   await expect(card(page).getByText('Closed', {exact:true})).toBeVisible();
+  await manage(page).click();
+  const dialog = page.getByRole("dialog");
+  const readings = dialog.getByRole("region",{name:"Live device status"});
+  await dialog.getByRole("tab",{name:/Firmware/}).click();
+  state.devices[0].outputState = "ACTIVE";
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixture-live",{detail:"devices"})));
+  await expect(readings.getByText("Energized")).toBeVisible();
+  await dialog.getByRole("tab",{name:"General"}).click();
+  await expect(readings.getByText("Energized")).toBeVisible();
+  state.devices[0].outputState = "INACTIVE";
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixture-live",{detail:"devices"})));
+  await expect(readings.getByText("Inactive")).toBeVisible();
   expect(state.posts).toEqual([]);
 });
 
@@ -943,6 +955,7 @@ test("firmware installation needs an explicit compatible selection and audit rea
   });
   await page.goto('/lockers');
   await manage(page).click();
+  await page.getByRole("tab",{name:/Firmware/}).click();
   const panel=page.getByRole('region',{name:'Firmware management'});
   await expect(panel.getByText('WSS connected')).toBeVisible();
   const approve=panel.getByRole('button',{name:'Approve installation'});
@@ -972,6 +985,7 @@ test("supervised mode waits for controller acknowledgement and prompts closure a
   });
   await page.goto("/lockers");
   await manage(page).click();
+  await page.getByRole("tab",{name:/Firmware/}).click();
   const panel=page.getByRole("region",{name:"Firmware management"});
   await expect(panel.getByText(/Change pending/)).toBeVisible();
   await panel.getByRole("combobox",{name:"Release",exact:true}).selectOption("r");
@@ -993,10 +1007,14 @@ for (const theme of ["light", "dark"] as const) {
   test("firmware review and status panel in " + theme, async ({page}) => {
     await setup(page);
     await page.emulateMedia({colorScheme: theme});
+    await page.setViewportSize({width:1280,height:1180});
+    let newer = false;
+    const installed = "ota-dashboard-111-60c6f3abfa52";
     await page.route("**/firmware-management", route => route.fulfill({json: {
-      installed: "ota-dashboard-94-aaaaaaaaaaaa", eligible: false, capable: true,
-      transport: "WSS connected", open: true, control: true, transition: {operation:"open",status:"APPLIED"},
-      releases: [{id: "fixture", version: "ota-dashboard-95-bbbbbbbbbbbb"}], history: [{id:"fixture-update",issuedAt:"2026-12-04T02:00:00Z",deliveredAt:"2026-12-04T02:01:00Z",progress:"VALIDATING",result:null,release:{version:"ota-dashboard-95-bbbbbbbbbbbb"}}],
+      installed, latestCompatible: newer ? "ota-dashboard-112-bbbbbbbbbbbb" : installed,
+      eligible:false, capable:true, transport:"WSS connected", open:false, control:true, transition:null,
+      releases:newer ? [{id:"next", version:"ota-dashboard-112-bbbbbbbbbbbb"}] : [],
+      history:[{id:"upd",issuedAt:"2026-12-06T05:45:00Z",completedAt:"2026-12-06T05:47:00Z",result:"UPDATED",release:{version:installed}}]
     }}));
     await page.goto("/");
     await page.getByRole("button", {name: theme === "light" ? "Light" : "Dark", exact: true}).click();
@@ -1009,10 +1027,49 @@ for (const theme of ["light", "dark"] as const) {
     if (process.env.UI_SCREENSHOT_DIR)
       await card(page).screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,"status-"+theme+".png")});
     await manage(page).click();
-    const panel = page.getByRole("region", {name: "Firmware management"});
-    await expect(panel.getByText("WSS connected")).toBeVisible();
-    await panel.scrollIntoViewIfNeeded();
-    if (process.env.UI_SCREENSHOT_DIR)
-      await panel.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,"firmware-"+theme+".png")});
+    const dialog = page.getByRole("dialog");
+    const general = dialog.getByRole("tab",{name:"General"});
+    const firmware = dialog.getByRole("tab",{name:/Firmware/});
+    const capture = async (name:string) => {
+      if(process.env.UI_SCREENSHOT_DIR) await dialog.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,name+"-"+theme+".png")});
+    };
+    await expect(general).toHaveAttribute("aria-selected","true");
+    await expect(dialog.getByRole("tabpanel").getByText("Build 111",{exact:true})).toBeVisible();
+    await capture("general");
+    await dialog.getByRole("button",{name:"Show more"}).click();
+    await expect(dialog.getByText("Firmware updated successfully")).toBeVisible();
+    const live = dialog.getByRole("region",{name:"Live device status"});
+    const position = await live.boundingBox();
+    await dialog.getByRole("tabpanel").evaluate(el=>el.scrollTo(0,el.scrollHeight));
+    expect((await live.boundingBox())?.y).toBe(position?.y);
+    await firmware.click();
+    await expect(dialog.getByRole("heading",{name:"Firmware is up to date"})).toBeVisible();
+    await expect(dialog.getByText("UPDATED",{exact:true})).toBeVisible();
+    await capture("firmware-current");
+    newer=true;
+    await expect(firmware.locator("[aria-label='Update available']")).toBeVisible({timeout:12000});
+    await expect(dialog.getByText("Firmware update available",{exact:true})).toBeVisible();
+    await capture("firmware-available");
+    await page.setViewportSize({width:375,height:667});
+    await general.click();
+    await dialog.getByRole("button",{name:"Send unlock pulse"}).scrollIntoViewIfNeeded();
+    await expect(live).toBeInViewport();
+    await expect(dialog.getByRole("button",{name:"Send unlock pulse"})).toBeInViewport();
   });
 }
+
+test("shows only reported installation progress and timestamped management activity",async ({page})=>{
+  await setup(page,[{...fixture(1),commands:[]}]);
+  await page.route("**/firmware-management",route=>route.fulfill({json:{
+    installed:"ota-dashboard-111-60c6f3abfa52",capable:true,control:true,eligible:false,
+    open:true,transport:"WSS connected", releases:[],transition:{operation:"open",status:"APPLIED",finishedAt:"2026-12-06T00:00:00Z"},
+    outputEvents:[{id:"edge",at:Date.parse("2026-12-06T00:01:00Z"),state:"INACTIVE"}],
+    history:[{id:"trial",issuedAt:"2026-12-06T00:02:00Z",deliveredAt:"2026-12-06T00:03:00Z",progress:"VALIDATING",result:null,release:{version:"ota-dashboard-112-aaaaaaaaaaaa"}}]
+  }}));
+  await page.goto("/lockers"); await manage(page).click();
+  const dialog=page.getByRole("dialog");
+  await expect(dialog.getByRole("tabpanel").locator("li strong")).toHaveText(["Firmware update","Solenoid output inactive","Maintenance mode · open"]);
+  await dialog.getByRole("tab",{name:/Firmware/}).click();
+  await expect(dialog.getByText("Current update · VALIDATING")).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Approve installation"})).toBeDisabled();
+});
