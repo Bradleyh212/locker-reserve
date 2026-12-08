@@ -71,7 +71,7 @@ export default function Time() {
             return;
           }
           changeSlot({ start, hours });
-          router.replace("/discover");
+          router.replace({ pathname: "/availability" });
         }}
       />
     </Page>

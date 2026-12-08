@@ -5,8 +5,16 @@
     "version": "0.1.0",
     "scheme": "lockerreserve",
     "userInterfaceStyle": "light",
-    "plugins": ["expo-router"],
-    "ios": { "supportsTablet": true },
-    "web": { "bundler": "metro" }
+    "plugins": ["expo-router", "expo-dev-client"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.desmornes.lockerreserve"
+    },
+    "android": {
+      "package": "com.desmornes.lockerreserve"
+    },
+    "web": {
+      "bundler": "metro"
+    }
   }
 }

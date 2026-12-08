@@ -1,109 +1,349 @@
-import { Pressable, Text, View } from "react-native";
-import Svg, { Path, Rect } from "react-native-svg";
-import { MapPin } from "lucide-react-native";
-import { c } from "./ui";
+import { webTouch } from "./glass";
+import { useState } from "react";
+import { router } from "expo-router";
+import {
+  Animated,
+  Image,
+  type GestureResponderEvent,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { StatusBar } from "expo-status-bar";
+import { ExplorerMenu } from "./explorer-menu";
+import { MapListSwitch } from "./map-list-switch";
+import { useSlide } from "./slider-motion";
+import { useSession } from "./session";
+import { available, validSlot } from "./model";
+
+// Coordinates in the 402 × 874 Figma campus drawing. Locations are illustrative.
 const places = [
-  {
-    name: "University Centre",
-    short: "University Centre",
-    left: "32%",
-    top: 65,
-  },
-  { name: "Morisset Library", short: "Morisset", left: "12%", top: 135 },
-  { name: "STEM Complex", short: "STEM", left: "68%", top: 24 },
-] as const;
-export function Campus({
-  query,
-  onSelect,
+  { name: "Morisset Library", x: 206, y: 243 },
+  { name: "Arts Building", x: 114, y: 310 },
+  { name: "University Centre", x: 252, y: 378 },
+  { name: "STEM Complex", x: 271, y: 516 },
+];
+const footprints = [
+  [83, 180, 57, 91],
+  [177, 179, 129, 86],
+  [337, 182, 62, 112],
+  [85, 332, 56, 132],
+  [175, 336, 78, 136],
+  [266, 337, 39, 49],
+  [337, 333, 65, 129],
+  [176, 505, 128, 112],
+  [337, 505, 65, 120],
+  [79, 510, 58, 42],
+  [181, 668, 124, 100],
+];
+const pct = (value: number, base: number): `${number}%` =>
+  `${(100 * value) / base}%`;
+
+const limit = 48;
+function createMapPan() {
+  const pan = new Animated.ValueXY();
+  let offset = { x: 0, y: 0 };
+  let start = offset;
+  let didPan = false;
+  const responder = PanResponder.create({
+    onStartShouldSetPanResponderCapture: () => {
+      didPan = false;
+      return false;
+    },
+    onMoveShouldSetPanResponderCapture: (_, g) => Math.hypot(g.dx, g.dy) > 8,
+    onPanResponderGrant: () => {
+      start = offset;
+      didPan = true;
+    },
+    onPanResponderMove: (_, g) => {
+      const bound = (n: number) => Math.max(-limit, Math.min(limit, n));
+      offset = { x: bound(start.x + g.dx), y: bound(start.y + g.dy) };
+      pan.setValue(offset);
+    },
+  });
+  // On web a completed drag can still emit a click. Keep keyboard clicks usable.
+  const allowsPress = ({ nativeEvent }: GestureResponderEvent) =>
+    !didPan || ("detail" in nativeEvent && nativeEvent.detail === 0);
+  return { pan, gesture: responder.panHandlers, allowsPress };
+}
+function CampusDrawing({
+  place,
+  onPlace,
 }: {
-  query: string;
-  onSelect: (location: string) => void;
+  place: string | null;
+  onPlace: (value: string | null) => void;
 }) {
+  const [{ pan, gesture, allowsPress }] = useState(createMapPan);
   return (
     <View
-      style={{
-        backgroundColor: "#E8E7DD",
-        borderRadius: 18,
-        overflow: "hidden",
-        borderWidth: 1,
-        borderColor: c.line,
-      }}
+      style={[
+        StyleSheet.absoluteFill,
+        { overflow: "hidden", ...webTouch("none") },
+      ]}
+      {...gesture}
     >
-      <View style={{ height: 204 }}>
-        <Svg
-          width="100%"
-          height="100%"
-          viewBox="0 0 380 210"
-          preserveAspectRatio="none"
-          accessible={false}
-        >
-          <Rect width={380} height={210} fill="#EAE7DF" />
-          <Path d="M0 20 Q60 70 80 210 L0 210Z" fill="#BCD7D7" />
-          <Path
-            d="M20 -10 L72 20 112 0 78 85 67 102Z M245 122 L335 92 395 165 305 205Z"
-            fill="#CFDAC4"
-          />
-          <Path
-            d="M68 0 L134 210 M168 -10 L206 210 M326 -10 L252 210 M10 115 L390 33 M45 185 L390 104"
-            stroke="#FDFBF7"
-            strokeWidth="11"
-          />
-          <Path
-            d="M99 36l41 -9 9 41 -37 9z M205 16l51 -9 8 34 -53 10z M205 89l44 -9 5 21 -44 11z M158 147l28 -6 7 40 -29 6z M310 70l38 -10 6 22 -39 8z"
-            fill="#CEC9BF"
-          />
-        </Svg>
-        {places.map((p) => (
-          <Pressable
-            key={p.name}
-            accessibilityRole="button"
-            accessibilityLabel={"Filter by " + p.name}
-            accessibilityState={{ selected: query === p.name }}
-            onPress={() => onSelect(query === p.name ? "" : p.name)}
-            style={{
-              position: "absolute",
-              left: p.left,
-              top: p.top,
-              minHeight: 44,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <View
-              style={{
-                backgroundColor: c.red,
-                borderRadius: 16,
-                padding: 6,
-                borderWidth: 2,
-                borderColor: "white",
-              }}
-            >
-              <MapPin size={17} color="white" />
-            </View>
-            <Text
-              style={{
-                fontWeight: "700",
-                fontSize: 12,
-                color: c.ink,
-                backgroundColor: "#F8F6F1",
-                paddingHorizontal: 4,
-              }}
-            >
-              {p.short}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-      <Text
+      <Animated.View
         style={{
-          padding: 10,
-          color: c.sub,
-          fontSize: 13,
-          backgroundColor: "#F2F0EA",
+          position: "absolute",
+          left: -limit,
+          right: -limit,
+          top: -limit,
+          bottom: -limit,
+          transform: pan.getTranslateTransform(),
         }}
       >
-        Illustrative campus map · Tap a building to filter
-      </Text>
+        <Pressable
+          testID="map-background"
+          accessible={false}
+          onPress={(event) => {
+            if (allowsPress(event)) onPlace(null);
+          }}
+          style={StyleSheet.absoluteFill}
+        />
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <Image
+            accessible={false}
+            source={require("../assets/map-base.png")}
+            style={styles.base}
+            resizeMode="stretch"
+          />
+          {footprints.map(([x, y, w, h]) => (
+            <View
+              key={x + "-" + y}
+              style={[
+                styles.building,
+                {
+                  left: pct(x, 402),
+                  top: pct(y, 874),
+                  width: pct(w, 402),
+                  height: pct(h, 874),
+                },
+              ]}
+            />
+          ))}
+          <Text style={[styles.street, { left: "41%", top: "15.5%" }]}>
+            LAURIER AVENUE E
+          </Text>
+          <Text style={[styles.street, { right: "1%", top: "28%" }]}>
+            COPERNICUS
+          </Text>
+          <Text style={[styles.landmark, { left: "49%", top: "31%" }]}>
+            Morisset Library
+          </Text>
+          <Text style={[styles.landmark, { left: "46%", top: "46%" }]}>
+            University{"\n"}Centre
+          </Text>
+        </View>
+        {places.map((p) => (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={"Select " + p.name}
+            accessibilityState={{ selected: p.name === place }}
+            key={p.name}
+            onPress={(event) => {
+              if (allowsPress(event)) onPlace(place === p.name ? null : p.name);
+            }}
+            style={[styles.pin, { left: pct(p.x, 402), top: pct(p.y, 874) }]}
+          >
+            {place === p.name && (
+              <Image
+                accessible={false}
+                source={require("../assets/map-halo.png")}
+                style={styles.halo}
+              />
+            )}
+            <Image
+              accessible={false}
+              source={require("../assets/map-pin.png")}
+              style={{ width: 42, height: 52 }}
+            />
+          </Pressable>
+        ))}
+      </Animated.View>
     </View>
   );
 }
+
+export function Campus() {
+  const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const { mode, slot, bookings, ready, error } = useSession();
+  const [list, setList] = useState(false);
+  const [place, setPlace] = useState<string | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const { value, settle } = useSlide(0);
+  const count =
+    mode === "demo" && ready && !error && validSlot(slot)
+      ? available(slot, bookings).filter((l) => l.location === preview).length
+      : null;
+  function select(next: string | null) {
+    setPlace(next);
+    if (next) {
+      setPreview(next);
+      settle(1);
+    } else settle(0, () => setPreview(null));
+  }
+  const sideLeft = Math.max(20, insets.left + 8),
+    sideRight = Math.max(20, insets.right + 8);
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <View
+        style={[StyleSheet.absoluteFill, list && { display: "none" }]}
+        accessibilityElementsHidden={list}
+        importantForAccessibility={list ? "no-hide-descendants" : "auto"}
+      >
+        <CampusDrawing place={place} onPlace={select} />
+      </View>
+      {list && (
+        <View
+          testID="campus-list"
+          style={StyleSheet.absoluteFill}
+          accessibilityLabel="Campus locker list"
+        />
+      )}
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.header,
+          {
+            top: Math.max(16, insets.top + 8),
+            left: sideLeft,
+            right: sideRight,
+          },
+        ]}
+      >
+        <ExplorerMenu />
+        <ExplorerMenu account />
+      </View>
+      <View
+        pointerEvents="box-none"
+        style={[
+          styles.footer,
+          {
+            bottom: Math.max(16, insets.bottom + 8),
+            left: sideLeft,
+            right: sideRight,
+          },
+        ]}
+      >
+        {!list && preview && (
+          <Animated.View
+            pointerEvents={place ? "auto" : "none"}
+            accessibilityElementsHidden={!place}
+            style={[
+              styles.card,
+              {
+                opacity: value,
+                transform: [
+                  {
+                    translateY: value.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [10, 0],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            {preview === "University Centre" && height > 520 && (
+              <Image
+                accessible={false}
+                source={require("../assets/campus.jpg")}
+                style={styles.photo}
+              />
+            )}
+            <Text accessibilityRole="header" style={styles.place}>
+              {preview}
+            </Text>
+            {count !== null && (
+              <Text style={styles.description}>
+                {count === 0
+                  ? "No lockers available"
+                  : count +
+                    " " +
+                    (count === 1 ? "locker" : "lockers") +
+                    " available"}
+              </Text>
+            )}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() =>
+                router.push({
+                  pathname: "/availability",
+                  params: { q: count === 0 ? "" : preview },
+                })
+              }
+              style={styles.button}
+            >
+              <Text style={styles.buttonText}>
+                {count === 0 ? "Browse lockers" : "Choose a locker"}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        )}
+        <MapListSwitch list={list} onChange={setList} />
+      </View>
+    </View>
+  );
+}
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: "#F7F5F2" },
+  base: { position: "absolute", width: "100%", height: "100%" },
+  building: {
+    position: "absolute",
+    backgroundColor: "#DCD5CF",
+    borderColor: "#F9F6F2",
+    borderWidth: 2,
+    borderRadius: 6,
+  },
+  street: { position: "absolute", fontSize: 10, color: "#716B65" },
+  landmark: {
+    position: "absolute",
+    fontSize: 12,
+    color: "#716B65",
+    textAlign: "center",
+  },
+  pin: {
+    position: "absolute",
+    width: 48,
+    height: 54,
+    marginLeft: -24,
+    marginTop: -27,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  halo: { position: "absolute", width: 62, height: 62 },
+
+  header: {
+    position: "absolute",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  footer: { position: "absolute", alignSelf: "center", maxWidth: 560, gap: 12 },
+  card: {
+    backgroundColor: "#FFFEFD",
+    borderRadius: 20,
+    padding: 12,
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "#DCD5CF",
+  },
+  photo: { width: "100%", height: 88, borderRadius: 12 },
+  place: { fontSize: 20, fontWeight: "600", color: "#252423" },
+  description: { fontSize: 14, color: "#665F5A" },
+  button: {
+    marginTop: 2,
+    minHeight: 48,
+    borderRadius: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#8F001A",
+  },
+  buttonText: { fontSize: 16, fontWeight: "600", color: "white" },
+});

@@ -5,7 +5,6 @@ import {
   ArrowRight,
   Bookmark,
   Compass,
-  House,
   LockKeyhole,
   Settings2,
 } from "lucide-react-native";
@@ -19,6 +18,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { PropsWithChildren } from "react";
+import { ExplorerMenu } from "./explorer-menu";
 import { useSession } from "./session";
 export const c = {
   paper: "#F8F6F1",
@@ -180,9 +180,9 @@ export function ModeLabel() {
   );
 }
 const tabs = [
-  { path: "/home", label: "Home", Icon: House },
+  { path: "/saved", label: "Saved lockers", Icon: Bookmark },
   { path: "/discover", label: "Discover", Icon: Compass },
-  { path: "/reservations", label: "Saved", Icon: Bookmark },
+  { path: "/reservations", label: "Reservations", Icon: Bookmark },
   { path: "/settings", label: "Settings", Icon: Settings2 },
 ] as const;
 export function Page({
@@ -199,22 +199,28 @@ export function Page({
         <View
           style={[s.between, { paddingHorizontal: 22, paddingVertical: 14 }]}
         >
-          {back ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Go back"
-              onPress={() =>
-                router.canGoBack() ? router.back() : router.replace("/home")
-              }
-              style={[s.row, { minHeight: 44 }]}
-            >
-              <ArrowLeft color={c.red} size={20} />
-              <Text style={s.strong}>Back</Text>
-            </Pressable>
-          ) : (
-            <Brand />
-          )}
-          <ModeLabel />
+          <View style={s.row}>
+            <ExplorerMenu />
+            {back && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Go back"
+                onPress={() =>
+                  router.canGoBack()
+                    ? router.back()
+                    : router.replace("/discover")
+                }
+                style={[s.row, { minHeight: 44 }]}
+              >
+                <ArrowLeft color={c.red} size={20} />
+                <Text style={s.strong}>Back</Text>
+              </Pressable>
+            )}
+          </View>
+          <View style={s.row}>
+            <ModeLabel />
+            <ExplorerMenu account />
+          </View>
         </View>
         <ScrollView
           keyboardShouldPersistTaps="handled"

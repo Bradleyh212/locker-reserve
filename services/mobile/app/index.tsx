@@ -1,78 +1,152 @@
 import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { Image, ScrollView, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { MapPin } from "lucide-react-native";
-import { Brand, Button, c } from "../src/ui";
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
+import { useSession } from "../src/session";
+
+const charcoal = "#2D2D2C";
 export default function Welcome() {
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const { changeMode } = useSession();
+  function enterExplorer() {
+    // Temporary UI preview. This only selects local fixtures and navigates.
+    changeMode("demo");
+    router.replace("/discover");
+  }
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: c.ink }}>
+    <View style={styles.screen}>
       <StatusBar style="light" />
-      <ScrollView
-        contentContainerStyle={{
-          flexGrow: 1,
-          justifyContent: "space-between",
-          width: "100%",
-          maxWidth: 660,
-          alignSelf: "center",
-          padding: 24,
-          gap: 24,
-        }}
+      <View
+        pointerEvents="none"
+        accessible={false}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={StyleSheet.absoluteFill}
       >
-        <Brand light />
-        <View style={{ gap: 12 }}>
-          <Text
-            accessibilityRole="header"
-            style={{
-              color: "white",
-              fontSize: 54,
-              fontWeight: "700",
-              letterSpacing: -2.8,
-              lineHeight: 56,
-            }}
-          >
+        <Image
+          accessible={false}
+          source={require("../assets/campus.jpg")}
+          style={styles.photo}
+          resizeMode="cover"
+        />
+        <Svg width="100%" height="100%" style={StyleSheet.absoluteFill}>
+          <Defs>
+            <LinearGradient id="welcomeShade" x1="0%" y1="0%" x2="0%" y2="100%">
+              <Stop offset="0%" stopColor={charcoal} />
+              <Stop offset="40%" stopColor={charcoal} />
+              <Stop offset="64%" stopColor={charcoal} stopOpacity={0.2} />
+              <Stop offset="86%" stopColor="#211D1D" stopOpacity={0.88} />
+              <Stop offset="100%" stopColor="#211D1D" />
+            </LinearGradient>
+          </Defs>
+          <Rect width="100%" height="100%" fill="url(#welcomeShade)" />
+        </Svg>
+      </View>
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingTop: Math.max(insets.top + 12, Math.min(74, height * 0.085)),
+            paddingBottom: Math.max(insets.bottom, 18) + 8,
+            paddingLeft: Math.max(24, insets.left),
+            paddingRight: Math.max(24, insets.right),
+          },
+        ]}
+      >
+        <View style={styles.brand}>
+          <Image
+            accessible={false}
+            source={require("../assets/welcome-lock.png")}
+            style={styles.icon}
+          />
+          <Text style={styles.wordmark}>LockerReserve</Text>
+        </View>
+        <View style={styles.copy}>
+          <Text accessibilityRole="header" style={styles.title}>
             Your campus.{"\n"}Your space.
           </Text>
-          <Text style={{ color: "#E6E0D8", fontSize: 18, lineHeight: 26 }}>
-            Find a locker for the hours between classes.
+          <Text style={styles.subtitle}>
+            Find a locker, reserve it,{"\n"}and unlock it from your phone.
           </Text>
         </View>
-        <View
-          style={{
-            overflow: "hidden",
-            borderRadius: 22,
-            backgroundColor: "#36332F",
-          }}
-        >
-          <Image
-            source={require("../assets/campus.jpg")}
-            accessibilityLabel="Students walking outside a campus building"
-            style={{ width: "100%", aspectRatio: 1.7 }}
-          />
-          <View
-            style={{
-              flexDirection: "row",
-              gap: 8,
-              padding: 14,
-              alignItems: "center",
-            }}
+        <View style={styles.reveal} />
+        <View style={styles.actions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: true }}
+            disabled
+            style={[styles.button, styles.create]}
           >
-            <MapPin color="#F5BEC9" size={17} />
-            <Text style={{ color: "white", fontSize: 14 }}>
-              University of Ottawa campus
+            <Text style={[styles.buttonText, styles.createText]}>
+              Create an account
             </Text>
-          </View>
-        </View>
-        <View style={{ gap: 12 }}>
-          <Button
-            label="Explore campus"
-            onPress={() => router.replace("/home")}
-          />
-          <Text style={{ color: "#D5CEC7", textAlign: "center" }}>
-            Starts in demo mode · No account required
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={enterExplorer}
+            style={({ pressed }) => [
+              styles.button,
+              { backgroundColor: pressed ? "#E5E1DD" : "#FFF" },
+            ]}
+          >
+            <Text style={styles.buttonText}>Log in</Text>
+          </Pressable>
+          <Text style={styles.footer}>
+            A little more space for campus life.
           </Text>
         </View>
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: charcoal },
+  photo: {
+    position: "absolute",
+    top: "37%",
+    left: 0,
+    width: "100%",
+    height: "63%",
+  },
+  content: { flexGrow: 1, width: "100%", maxWidth: 560, alignSelf: "center" },
+  brand: { alignItems: "center", gap: 8 },
+  icon: { height: 56, width: 56 },
+  wordmark: { color: "white", fontWeight: "600", fontSize: 20, lineHeight: 25 },
+  copy: { marginTop: 42, gap: 16 },
+  title: { color: "white", fontSize: 34, lineHeight: 42.5, fontWeight: "700" },
+  subtitle: { color: "white", fontSize: 17, lineHeight: 22 },
+  reveal: { flexGrow: 1, minHeight: 32 },
+  actions: { gap: 12 },
+  button: {
+    minHeight: 54,
+    borderRadius: 28,
+    padding: 12,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  create: { backgroundColor: "#8F001A" },
+  createText: { color: "#F2DADE" },
+  buttonText: {
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: "600",
+    color: "#252423",
+    textAlign: "center",
+  },
+  footer: {
+    fontSize: 13,
+    lineHeight: 17,
+    textAlign: "center",
+    color: "#C4C0BA",
+  },
+});

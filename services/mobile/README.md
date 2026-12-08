@@ -2,6 +2,8 @@
 
 Expo Router and TypeScript customer MVP for iOS and Android. The app starts in demo mode. A separate read-only mode searches the customer availability API. No store registration, signing credentials, administrator login or Stripe keys are needed for the Expo Go flow.
 
+The welcome screen’s **Log in** button temporarily opens the University of Ottawa demo explorer directly. It creates no authenticated session. Account creation is disabled. Saved lockers are local to this installation and separate from reservation previews.
+
 ## Run on a phone
 
 Use Node 24 LTS (24.3 or newer) and npm. From the repository checkout containing this branch:
