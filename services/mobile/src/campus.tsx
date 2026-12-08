@@ -1,10 +1,8 @@
-import { webTouch } from "./glass";
-import { useState } from "react";
+import { webTouch, useVisualPreferences } from "./glass";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LockerPicker } from "./locker-picker";
 import {
   Animated,
-  LayoutAnimation,
-  Platform,
   Image,
   type GestureResponderEvent,
   PanResponder,
@@ -176,15 +174,141 @@ export function Campus() {
   const { mode, slot, bookings, ready, error } = useSession();
   const [list, setList] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const { reduceMotion } = useVisualPreferences();
 
-  function expand(next: boolean) {
-    if (Platform.OS !== "web") {
-      LayoutAnimation.configureNext(
-        LayoutAnimation.Presets.easeInEaseOut
-      );
+  const collapsedHeight = 50;
+
+  const maxPickerHeight = Math.max(
+    120,
+    height - insets.top - insets.bottom - 340
+  );
+
+  const [bodyHeight] = useState(
+    () => new Animated.Value(50)
+  );
+
+  const expandedRef = useRef(false);
+  const measuredHeight = useRef(120);
+  const targetHeight = useRef(50);
+  const drag = useRef({ active: false, start: 50 });
+
+  const getExpandedHeight = useCallback(
+    () => Math.min(
+      maxPickerHeight,
+      Math.max(120, measuredHeight.current)
+    ),
+    [maxPickerHeight]
+  );
+
+  const settleBody = useCallback(
+    (next: boolean, velocity = 0, force = false) => {
+      const target = next ? getExpandedHeight() : 50;
+
+      if (!force && targetHeight.current === target) return;
+
+      targetHeight.current = target;
+      bodyHeight.stopAnimation();
+
+      if (reduceMotion) {
+        bodyHeight.setValue(target);
+        return;
+      }
+
+      Animated.spring(bodyHeight, {
+        toValue: target,
+        stiffness: 240,
+        damping: 29,
+        mass: 0.85,
+        velocity: Math.max(-900, Math.min(900, velocity)),
+        overshootClamping: true,
+        useNativeDriver: false,
+      }).start();
+    },
+    [bodyHeight, getExpandedHeight, reduceMotion]
+  );
+
+  const expand = useCallback(
+    (next: boolean, velocity = 0) => {
+      drag.current.active = false;
+      expandedRef.current = next;
+      setExpanded(next);
+      settleBody(next, velocity, true);
+    },
+    [settleBody]
+  );
+
+  const measurePicker = useCallback(
+    (contentHeight: number) => {
+      measuredHeight.current = Math.ceil(contentHeight);
+
+      if (expandedRef.current && !drag.current.active) {
+        settleBody(true);
+      }
+    },
+    [settleBody]
+  );
+
+  useEffect(() => {
+    if (!drag.current.active) {
+      settleBody(expandedRef.current, 0, true);
     }
-    setExpanded(next);
-  }
+  }, [settleBody]);
+
+  const cardGesture = useMemo(
+    // PanResponder callbacks access refs only during gesture events.
+    // eslint-disable-next-line react-hooks/refs
+    () => PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) =>
+        Math.abs(g.dy) > 6 &&
+        Math.abs(g.dy) > Math.abs(g.dx),
+
+      onPanResponderGrant: () => {
+        drag.current.active = true;
+
+        bodyHeight.stopAnimation((current) => {
+          drag.current.start = current;
+        });
+      },
+
+      onPanResponderMove: (_, g) => {
+        const next = Math.max(
+          50,
+          Math.min(
+            getExpandedHeight(),
+            drag.current.start - g.dy
+          )
+        );
+
+        bodyHeight.setValue(next);
+      },
+
+      onPanResponderRelease: (_, g) => {
+        const open =
+          g.dy < -55 ||
+          (g.dy < -12 && g.vy < -0.55);
+
+        const close =
+          g.dy > 55 ||
+          (g.dy > 12 && g.vy > 0.55);
+
+        const next = open
+          ? true
+          : close
+            ? false
+            : expandedRef.current;
+
+        expand(next, -g.vy * 1000);
+      },
+
+      onPanResponderTerminate: () => {
+        expand(expandedRef.current);
+      },
+
+      onPanResponderTerminationRequest: () => true,
+    }),
+    [bodyHeight, getExpandedHeight, expand]
+  );
+
   const [place, setPlace] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const { value, settle } = useSlide(0);
@@ -266,14 +390,28 @@ export function Campus() {
               },
             ]}
           >
+            <View
+              {...cardGesture.panHandlers}
+              style={[styles.dragArea, webTouch("none")]}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  expanded ? "Collapse card" : "Expand card"
+                }
+                accessibilityState={{ expanded }}
+                onPress={() => expand(!expanded)}
+                style={styles.dragTarget}
+              >
+                <View style={styles.dragHandle} />
+              </Pressable>
+            </View>
+
             {preview === "University Centre" && height > 520 && (
               <Image
                 accessible={false}
                 source={require("../assets/campus.jpg")}
-                style={[
-                  styles.photo,
-                  expanded && { height: 130 },
-                ]}
+                style={styles.photo}
               />
             )}
             <Text accessibilityRole="header" style={styles.place}>
@@ -289,35 +427,66 @@ export function Campus() {
                     " available"}
               </Text>
             )}
-            {expanded ? (
-              <>
+            <Animated.View
+              style={{
+                height: bodyHeight,
+                overflow: "hidden",
+              }}
+            >
+              <Animated.View
+                pointerEvents={expanded ? "auto" : "none"}
+                accessibilityElementsHidden={!expanded}
+                importantForAccessibility={
+                  expanded ? "auto" : "no-hide-descendants"
+                }
+                style={[
+                  styles.sheetLayer,
+                  {
+                    height: maxPickerHeight,
+                    opacity: bodyHeight.interpolate({
+                      inputRange: [collapsedHeight, 120],
+                      outputRange: [0, 1],
+                      extrapolate: "clamp",
+                    }),
+                  },
+                ]}
+              >
                 <LockerPicker
                   key={preview}
                   location={preview}
-                  maxHeight={Math.max(
-                    120,
-                    height - insets.top - insets.bottom - 340
-                  )}
+                  maxHeight={maxPickerHeight}
+                  onHeightChange={measurePicker}
                 />
+              </Animated.View>
+
+              <Animated.View
+                pointerEvents={expanded ? "none" : "auto"}
+                accessibilityElementsHidden={expanded}
+                importantForAccessibility={
+                  expanded ? "no-hide-descendants" : "auto"
+                }
+                style={[
+                  styles.sheetLayer,
+                  {
+                    opacity: bodyHeight.interpolate({
+                      inputRange: [collapsedHeight, 80],
+                      outputRange: [1, 0],
+                      extrapolate: "clamp",
+                    }),
+                  },
+                ]}
+              >
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => expand(false)}
-                  style={{ alignItems: "center", padding: 6 }}
+                  onPress={() => expand(true)}
+                  style={styles.button}
                 >
-                  <Text style={styles.description}>Collapse</Text>
+                  <Text style={styles.buttonText}>
+                    Choose a locker
+                  </Text>
                 </Pressable>
-              </>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => expand(true)}
-                style={styles.button}
-              >
-                <Text style={styles.buttonText}>
-                  Choose a locker
-                </Text>
-              </Pressable>
-            )}
+              </Animated.View>
+            </Animated.View>
           </Animated.View>
         )}
         <MapListSwitch
@@ -374,7 +543,28 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "#DCD5CF",
   },
-  photo: { width: "100%", height: 88, borderRadius: 12 },
+  dragArea: {
+    alignItems: "center",
+  },
+  dragTarget: {
+    width: "100%",
+    minHeight: 32,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  dragHandle: {
+    width: 36,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: "#C6C1BC",
+  },
+  sheetLayer: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  photo: { width: "100%", height: 130, borderRadius: 12 },
   place: { fontSize: 20, fontWeight: "600", color: "#252423" },
   description: { fontSize: 14, color: "#665F5A" },
   button: {

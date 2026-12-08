@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { router } from "expo-router";
 import {
   ActivityIndicator,
+  LayoutAnimation,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +12,8 @@ import {
 } from "react-native";
 import {
   ArrowRight,
+  ArrowLeft,
+  Bookmark,
   CalendarClock,
   CheckCircle2,
   LockKeyhole,
@@ -19,6 +23,7 @@ import {
   catalog,
   dateLabel,
   demoRate,
+  hour,
   readAvailability,
   timeLabel,
   validSlot,
@@ -26,18 +31,39 @@ import {
 } from "./model";
 import { useSession } from "./session";
 import { c } from "./ui";
+import { useSaved } from "./saved";
+import { TimePicker } from "./time-picker";
 
 export function LockerPicker({
   location,
   maxHeight,
+onHeightChange,
 }: {
   location: string;
   maxHeight: number;
+  onHeightChange: (height: number) => void;
 }) {
   const {
-    mode, slot, bookings, select, ready,
+    mode, slot, bookings, select, ready, confirm, changeSlot,
     error: storageError, retry,
   } = useSession();
+
+  const saved = useSaved();
+  const [editingTime, setEditingTime] = useState(false);
+  const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const [checkoutError, setCheckoutError] = useState("");
+
+  function changeStep(next: boolean) {
+    if (Platform.OS !== "web") {
+      LayoutAnimation.configureNext(
+        LayoutAnimation.Presets.easeInEaseOut
+      );
+    }
+    setCheckoutError("");
+    setReview(next);
+  }
 
   const [chosen, setChosen] = useState<string | null>(null);
   const [attempt, refresh] = useState(0);
@@ -101,16 +127,167 @@ export function LockerPicker({
     ? rows.find((l) => l.id === chosen)
     : undefined;
 
+  async function checkout() {
+    if (!demo || !selected || !validSlot(slot) || saving.current) return;
+
+    saving.current = true;
+    setBusy(true);
+    setCheckoutError("");
+
+    try {
+      const id = await confirm();
+      router.replace({ pathname: "/confirmation", params: { id } });
+    } catch (e) {
+      setCheckoutError(
+        e instanceof Error ? e.message : "Could not save the preview."
+      );
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+
+  if (editingTime) {
+    return (
+      <ScrollView
+        key="time-picker"
+        style={{ height: maxHeight }}
+        onContentSizeChange={(_, h) => onHeightChange(h)}
+        showsVerticalScrollIndicator={false}
+      >
+        <TimePicker
+          slot={slot}
+          onCancel={() => setEditingTime(false)}
+          onApply={(next) => {
+            if (next.start !== slot.start || next.hours !== slot.hours) {
+              changeSlot(next);
+            }
+            setEditingTime(false);
+          }}
+        />
+      </ScrollView>
+    );
+  }
+
+  if (review && selected) {
+    return (
+      <ScrollView
+        style={{ height: maxHeight }}
+        onContentSizeChange={(_, h) => onHeightChange(h)}
+        contentContainerStyle={{ gap: 14 }}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.between}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to locker selection"
+            disabled={busy}
+            onPress={() => changeStep(false)}
+            style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+          >
+            <ArrowLeft size={18} color={c.red} />
+            <Text style={styles.heading}>Back</Text>
+          </Pressable>
+          <Text style={styles.caption}>STEP 2 OF 2</Text>
+        </View>
+
+        <Text style={styles.checkoutTitle}>
+          {demo ? "Review reservation" : "Locker details"}
+        </Text>
+
+        <View style={styles.summaryCard}>
+          <View style={styles.between}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+              <LockKeyhole size={24} color={c.red} />
+              <View>
+                <Text style={styles.checkoutTitle}>{selected.code}</Text>
+                <Text style={styles.caption}>{selected.location}</Text>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                saved.has(selected, mode)
+                  ? "Remove from saved lockers"
+                  : "Save locker"
+              }
+              disabled={!saved.ready || saved.busy || busy}
+              onPress={() => void saved.toggle(selected, mode)}
+            >
+              <Bookmark
+                size={23}
+                color={c.red}
+                fill={saved.has(selected, mode) ? c.red : "none"}
+              />
+            </Pressable>
+          </View>
+
+          <View style={styles.divider} />
+          <Text style={styles.heading}>{dateLabel(slot.start)}</Text>
+          <Text style={styles.caption}>
+            {timeLabel(slot.start)} – {timeLabel(slot.start + slot.hours * hour)}
+            {" · "}{slot.hours} h
+          </Text>
+        </View>
+
+        {demo ? (
+          <>
+            <View style={styles.between}>
+              <View>
+                <Text style={styles.heading}>Total</Text>
+                <Text style={styles.caption}>
+                  {slot.hours} h × ${demoRate.toFixed(2)} / hour
+                </Text>
+              </View>
+              <Text style={styles.checkoutTitle}>
+                ${(slot.hours * demoRate).toFixed(2)} CAD
+              </Text>
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => void checkout()}
+              style={[styles.payButton, busy && { opacity: 0.5 }]}
+            >
+              <Text style={styles.payText}>
+                {busy ? "Saving…" : "Confirm demo reservation"}
+              </Text>
+            </Pressable>
+
+            <Text style={styles.caption}>
+              Demo only. No payment or locker hold is created.
+            </Text>
+          </>
+        ) : (
+          <Text style={styles.caption}>
+            Available for this window. Live checkout is unavailable in this build.
+          </Text>
+        )}
+
+        {!!checkoutError && (
+          <Text accessibilityRole="alert" style={styles.caption}>
+            {checkoutError}
+          </Text>
+        )}
+        {!!saved.error && (
+          <Text style={styles.caption}>{saved.error}</Text>
+        )}
+      </ScrollView>
+    );
+  }
+
   return (
     <ScrollView
-      style={{ maxHeight }}
+      style={{ height: maxHeight }}
+        onContentSizeChange={(_, h) => onHeightChange(h)}
       contentContainerStyle={{ gap: 12 }}
       showsVerticalScrollIndicator={false}
     >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Change date and time"
-        onPress={() => router.push("/time")}
+        onPress={() => setEditingTime(true)}
         style={styles.date}
       >
         <CalendarClock size={18} color={c.red} />
@@ -205,7 +382,7 @@ export function LockerPicker({
             onPress={() => {
               if (!selected || !validSlot(slot)) return;
               select(selected);
-              router.push("/locker");
+              changeStep(true);
             }}
             style={[
               styles.continueButton,
@@ -222,6 +399,26 @@ export function LockerPicker({
 }
 
 const styles = StyleSheet.create({
+  checkoutTitle: {
+    fontSize: 21, fontWeight: "700", color: c.ink,
+  },
+  summaryCard: {
+    borderRadius: 16,
+    backgroundColor: c.rose,
+    padding: 14,
+    gap: 10,
+  },
+  payButton: {
+    minHeight: 48,
+    borderRadius: 24,
+    backgroundColor: c.red,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  payText: {
+    color: "white", fontSize: 15, fontWeight: "600",
+  },
   heading: { fontSize: 14, fontWeight: "600", color: c.ink },
   caption: { fontSize: 12, color: c.sub },
   date: {
