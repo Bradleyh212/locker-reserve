@@ -1,8 +1,10 @@
 import { webTouch } from "./glass";
 import { useState } from "react";
-import { router } from "expo-router";
+import { LockerPicker } from "./locker-picker";
 import {
   Animated,
+  LayoutAnimation,
+  Platform,
   Image,
   type GestureResponderEvent,
   PanResponder,
@@ -173,6 +175,16 @@ export function Campus() {
   const insets = useSafeAreaInsets();
   const { mode, slot, bookings, ready, error } = useSession();
   const [list, setList] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  function expand(next: boolean) {
+    if (Platform.OS !== "web") {
+      LayoutAnimation.configureNext(
+        LayoutAnimation.Presets.easeInEaseOut
+      );
+    }
+    setExpanded(next);
+  }
   const [place, setPlace] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const { value, settle } = useSlide(0);
@@ -181,6 +193,10 @@ export function Campus() {
       ? available(slot, bookings).filter((l) => l.location === preview).length
       : null;
   function select(next: string | null) {
+    if (expanded) {
+      expand(false);
+      if (!next) return;
+    }
     setPlace(next);
     if (next) {
       setPreview(next);
@@ -254,7 +270,10 @@ export function Campus() {
               <Image
                 accessible={false}
                 source={require("../assets/campus.jpg")}
-                style={styles.photo}
+                style={[
+                  styles.photo,
+                  expanded && { height: 130 },
+                ]}
               />
             )}
             <Text accessibilityRole="header" style={styles.place}>
@@ -270,23 +289,44 @@ export function Campus() {
                     " available"}
               </Text>
             )}
-            <Pressable
-              accessibilityRole="button"
-              onPress={() =>
-                router.push({
-                  pathname: "/availability",
-                  params: { q: count === 0 ? "" : preview },
-                })
-              }
-              style={styles.button}
-            >
-              <Text style={styles.buttonText}>
-                {count === 0 ? "Browse lockers" : "Choose a locker"}
-              </Text>
-            </Pressable>
+            {expanded ? (
+              <>
+                <LockerPicker
+                  key={preview}
+                  location={preview}
+                  maxHeight={Math.max(
+                    120,
+                    height - insets.top - insets.bottom - 340
+                  )}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => expand(false)}
+                  style={{ alignItems: "center", padding: 6 }}
+                >
+                  <Text style={styles.description}>Collapse</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => expand(true)}
+                style={styles.button}
+              >
+                <Text style={styles.buttonText}>
+                  Choose a locker
+                </Text>
+              </Pressable>
+            )}
           </Animated.View>
         )}
-        <MapListSwitch list={list} onChange={setList} />
+        <MapListSwitch
+          list={list}
+          onChange={(next) => {
+            if (expanded) expand(false);
+            setList(next);
+          }}
+        />
       </View>
     </View>
   );
