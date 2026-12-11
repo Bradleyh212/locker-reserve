@@ -3,6 +3,13 @@
 #include <cstdio>
 #include <initializer_list>
 int main() {
+  using locker::live::resultDue;
+  assert(resultDue(true, true, false, 0, 0));
+  assert(!resultDue(true, true, false, 1999, 2000));
+  assert(resultDue(true, true, false, 2000, 2000));
+  assert(!resultDue(true, false, false, 2000, 0));
+  assert(!resultDue(true, true, true, 2000, 0));
+
   using locker::live::pollDue;
   assert(!pollDue(1999, false, false, false));
   assert(pollDue(2000, false, false, false));

@@ -97,7 +97,7 @@ function Inventory() {
     selected && owner
       ? {
           ...selected,
-          locker: { code: owner.code },
+          locker: { code: owner.code, displayName: owner.displayName },
           unlock: owner.isActive
             ? selected.unlock
             : {
@@ -110,7 +110,7 @@ function Inventory() {
   const stale = !!hardware.connectionError;
   const term = search.trim().toLowerCase();
   const visible = lockers?.filter((l) =>
-    [l.code, l.location, byLocker.get(l.id)?.id].some((v) =>
+    [l.code, l.displayName, l.location, byLocker.get(l.id)?.id].some((v) =>
       v?.toLowerCase().includes(term),
     ),
   );

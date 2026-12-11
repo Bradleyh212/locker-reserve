@@ -5,6 +5,7 @@
 #include <sys/time.h>
 #include "device_live_tls.h"
 #include "door_sensor.h"
+#include "observation_clock.h"
 
 // The socket worker owns its TLS objects. The GPIO sampler only enqueues copies;
 // the command loop consumes a hint and still runs every existing HTTPS check.
@@ -15,32 +16,42 @@ inline std::atomic<unsigned> sent{0}, accepted{0}, rejected{0}, serverCoalesced{
 struct OutputEdge { int64_t at; uint32_t sequence; bool active; };
 inline QueueHandle_t outputs = nullptr;
 inline uint32_t outputSequence = 0; // Only the actuator loop produces output edges.
-inline std::atomic<unsigned> outputLost{0};
+inline std::atomic<unsigned> outputLost{0}, outputReceived{0}, outputApplied{0},
+  outputHistorical{0}, outputDuplicates{0}, outputRejected{0};
 inline void outputChanged(bool active) {
   timeval wall{};
   gettimeofday(&wall, nullptr);
   OutputEdge edge{int64_t(wall.tv_sec) * 1000 + wall.tv_usec / 1000, ++outputSequence, active};
   if (!outputs || xQueueSend(outputs, &edge, 0) != pdTRUE) ++outputLost;
 }
+struct DoorFrame { int64_t at; uint32_t capturedAt; DoorState state; };
 inline QueueHandle_t edges = nullptr;
 inline DoorSensor (*snapshot)() = nullptr;
 inline const char* boot = nullptr;
 
-inline void changed(const DoorSensor& sample) {
-  if (edges && connected.load() && xQueueSend(edges, &sample, 0) != pdTRUE) {
-    ++queueFull;
-    xQueueOverwrite(edges, &sample);
-  }
-}
-inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
-  uint32_t at = sample.sampledAt();
-  if (!sample.fresh(at) || millis() - at > 2000) return true;
+inline DoorFrame capture(const DoorSensor& sample) {
+  const auto now = millis();
   timeval wall{};
   gettimeofday(&wall, nullptr);
-  const int64_t stamp = int64_t(wall.tv_sec) * 1000 + wall.tv_usec / 1000 - (millis() - at);
+  const auto state = sample.observation(now);
+  const auto sampledAt = state == DoorState::Unknown ? now : sample.confirmedAt();
+  return {observationUtc(int64_t(wall.tv_sec) * 1000 + wall.tv_usec / 1000, now, sampledAt), now, state};
+}
+inline void changed(const DoorSensor& sample) {
+  if (!edges || !connected.load()) return;
+  const DoorFrame frame = capture(sample);
+  if (xQueueSend(edges, &frame, 0) != pdTRUE) {
+    ++queueFull;
+    xQueueOverwrite(edges, &frame);
+  }
+}
+inline bool sendSample(esp_transport_handle_t ws, const DoorFrame& sample, bool v2) {
+  if (!sample.at || millis() - sample.capturedAt > 2000 || (!v2 && sample.state == DoorState::Unknown)) return true;
+  const char* state = sample.state == DoorState::Closed ? "CLOSED" :
+    sample.state == DoorState::Open ? "OPEN" : "UNKNOWN";
   char frame[128];
   const int n = snprintf(frame, sizeof(frame), "{\"boot\":\"%s\",\"state\":\"%s\",\"at\":%lld}",
-                         boot, sample.canUnlock(at) ? "CLOSED" : "OPEN", (long long)stamp);
+                         boot, state, (long long)sample.at);
   const auto textFrame = static_cast<ws_transport_opcodes_t>(WS_TRANSPORT_OPCODES_FIN | WS_TRANSPORT_OPCODES_TEXT);
   if (esp_transport_ws_send_raw(ws, textFrame, frame, n, 300) != n) return false;
   ++sent;
@@ -49,8 +60,10 @@ inline bool sendSample(esp_transport_handle_t ws, const DoorSensor& sample) {
 inline const char* runSession(esp_transport_handle_t ws) {
   uint32_t lastRead = millis();
   uint32_t pendingSequence = 0, sentAt = 0;
-  bool serverAcceptsOutput = false;
-  if (!sendSample(ws, snapshot())) return "initial_send";
+  bool serverAcceptsOutput = false, v2 = false;
+  auto initial = capture(snapshot());
+  auto reportedDoor = initial.state;
+  if (!sendSample(ws, initial, false)) return "initial_send";
   while (WiFi.status() == WL_CONNECTED) {
     if (millis() - lastRead >= 35000) return "read_idle";
     workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
@@ -65,8 +78,19 @@ inline const char* runSession(esp_transport_handle_t ws) {
       pendingSequence = edge.sequence;
       sentAt = millis();
     }
-    DoorSensor sample;
-    if (xQueueReceive(edges, &sample, 0) == pdTRUE && !sendSample(ws, sample)) return "sample_send";
+    DoorFrame sample;
+    if (xQueueReceive(edges, &sample, 0) == pdTRUE) {
+      if (millis() - sample.capturedAt > 2000) sample = capture(snapshot());
+      if (!sendSample(ws, sample, v2)) return "sample_send";
+      reportedDoor = sample.state;
+    } else if (v2 && reportedDoor != DoorState::Unknown) {
+      // Only inspect a snapshot here. The sampler still owns all debounced edges.
+      const auto current = snapshot();
+      if (current.observation(millis()) == DoorState::Unknown) {
+        if (!sendSample(ws, capture(current), true)) return "unavailable_send";
+        reportedDoor = DoorState::Unknown;
+      }
+    }
     const int ready = esp_transport_poll_read(ws, 20);
     if (ready < 0) return "poll_error";
     if (ready > 0) {
@@ -79,10 +103,26 @@ inline const char* runSession(esp_transport_handle_t ws) {
       if (opcode == WS_TRANSPORT_OPCODES_TEXT && esp_transport_ws_get_fin_flag(ws) &&
           esp_transport_ws_get_read_payload_len(ws) == n) {
         char ack[16];
-        const int ackLen = snprintf(ack, sizeof(ack), "out:%lu", (unsigned long)pendingSequence);
-        if (pendingSequence && n == ackLen && !memcmp(buf, ack, n)) {
+        const int ackLen = snprintf(ack, sizeof(ack), v2 ? ":%lu" : "out:%lu", (unsigned long)pendingSequence);
+        const bool taggedAck = v2 && n == ackLen + 5 && !memcmp(buf, "out:", 4) &&
+          memcmp(buf + 5, ack, ackLen) == 0 && strchr("ahdr", buf[4]);
+        const bool legacyAck = !v2 && n == ackLen && !memcmp(buf, ack, n);
+        if (pendingSequence && (taggedAck || legacyAck)) {
+          ++outputReceived;
+          if (taggedAck) {
+            switch (buf[4]) {
+              case 'a': ++outputApplied; break;
+              case 'h': ++outputHistorical; break;
+              case 'd': ++outputDuplicates; break;
+              case 'r': ++outputRejected; break;
+            }
+          }
           xQueueReceive(outputs, &edge, 0);
           pendingSequence = 0;
+        } else if (n == 9 && !memcmp(buf, "output_v2", 9)) {
+          v2 = serverAcceptsOutput = true;
+          if (initial.state == DoorState::Unknown && !sendSample(ws, capture(snapshot()), true))
+            return "initial_send";
         } else if (n == 9 && !memcmp(buf, "output_v1", 9)) serverAcceptsOutput = true;
         else if (n == 4 && !memcmp(buf, "wake", 4)) wake.store(true);
         else if (n == 13 && !memcmp(buf, "ota_available", 13)) firmwareHint.store(true);
@@ -106,7 +146,7 @@ inline void worker(void*) {
   if (colon >= 0) { port = host.substring(colon + 1).toInt(); host = host.substring(0, colon); }
   if (!host.length() || host.indexOf('/') >= 0 || host.indexOf('@') >= 0 || port < 1 || port > 65535 ||
       !strlen(API_CA_PEM) || !strlen(DEVICE_TOKEN)) { vTaskDelete(nullptr); return; }
-  const String headers = String("Authorization: Bearer ") + DEVICE_TOKEN + "\r\nX-Locker-Output: 1\r\n";
+  const String headers = String("Authorization: Bearer ") + DEVICE_TOKEN + "\r\nX-Locker-Output: 1\r\nX-Locker-Observation: 2\r\n";
   uint32_t backoff = 1000;
   for (;;) {
     if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1767225600) { vTaskDelay(pdMS_TO_TICKS(500)); continue; }
@@ -150,7 +190,7 @@ inline void worker(void*) {
 inline void start(DoorSensor (*read)(), const char* bootId) {
   snapshot = read;
   boot = bootId;
-  edges = xQueueCreate(1, sizeof(DoorSensor));
+  edges = xQueueCreate(1, sizeof(DoorFrame));
   outputs = xQueueCreate(16, sizeof(OutputEdge));
   if (!outputs || !edges || xTaskCreate(worker, "device-wss", 8192, nullptr, 1, nullptr) != pdPASS) {
     Serial.println("WSS worker unavailable; HTTPS polling");

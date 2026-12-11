@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { inventoryWhere, type InventoryScope } from '../lockers/inventory-visibility';
 import { reservationAmount } from '../customer/access-policy';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
@@ -27,6 +28,7 @@ export class ReservationsService {
     dto: CreateHoldDto,
     accessTokenHash?: string,
     requestKey?: string,
+    scope: InventoryScope = 'public',
   ) {
     const start = new Date(dto.startTime);
     const end = new Date(dto.endTime);
@@ -75,8 +77,8 @@ export class ReservationsService {
       }
 
       await tx.$queryRaw`SELECT "id" FROM "Locker" WHERE "id" = ${dto.lockerId} FOR UPDATE`;
-      const locker = await tx.locker.findUnique({
-        where: { id: dto.lockerId },
+      const locker = await tx.locker.findFirst({
+        where: { id: dto.lockerId, AND: inventoryWhere(scope) },
       });
 
       if (!locker) {

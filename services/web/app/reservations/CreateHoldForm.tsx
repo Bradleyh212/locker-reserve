@@ -7,6 +7,7 @@ import { getApiErrorMessage } from '../lib/ui'
 type Locker = {
 	id: string
 	code: string
+	displayName?: string | null
 	location: string
 	isActive: boolean
 }
@@ -68,7 +69,7 @@ export default function CreateHoldForm({
 				return
 			}
 
-			setSuccess(`Hold created for locker ${data.locker.code}`)
+			setSuccess(`Hold created for locker ${data.locker.displayName ?? data.locker.code}`)
 			setStartTime('')
 			setEndTime('')
 			onChanged()
@@ -95,7 +96,7 @@ export default function CreateHoldForm({
 					>
 						{activeLockers.map((locker) => (
 							<option key={locker.id} value={locker.id}>
-								{locker.code} — {locker.location}
+								{locker.displayName ?? locker.code} — {locker.location}
 							</option>
 						))}
 					</select>

@@ -6,6 +6,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { customerPulseAllowed } from '../customer/access-policy';
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import {
@@ -13,13 +14,14 @@ import {
   unresolvedCommand,
 } from './command-reconciliation';
 import { DeviceReliabilityService } from './device-reliability.service';
-import { freshnessMs, isFresh, isDoorObservation, inObservationWindow, parseDiagnostics } from './device-health';
+import { freshnessMs, isFresh, isDoorObservation, observationClock, MAX_OBSERVATION_FUTURE_MS, parseDiagnostics } from './device-health';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const HARD_MAX_PULSE_MS = 5000;
 export const ONLINE_MS = 15000;
 export const COMMAND_TTL_MS = 10000;
 export const COOLDOWN_MS = 30000;
+export type OutputObservationStatus = 'applied' | 'historical' | 'duplicate' | 'rejected';
 const outcomes = ['OUTPUT_PULSE_COMPLETED', 'REJECTED', 'FAILED', 'UNKNOWN'];
 
 function cooldownEnd(
@@ -80,7 +82,7 @@ export class DevicesService {
         firmwareVersion: true,
         actuationEnabled: true,
         maxPulseMs: true,
-        locker: { select: { code: true, isActive: true } },
+        locker: { select: { code: true, displayName: true, isActive: true } },
         commands: {
           orderBy: { issuedAt: 'desc' },
           take: 5,
@@ -120,7 +122,7 @@ export class DevicesService {
                 ? 'Physical activation disabled on server'
                 : !d.actuationEnabled || d.maxPulseMs <= 0
                   ? 'Physical activation disabled on device'
-                  : (!isFresh(d.outputObservedAt ?? d.lastSeen) || d.outputState !== 'INACTIVE')
+                  : (!isFresh(d.outputObservedAt ?? d.lastSeen, now) || d.outputState !== 'INACTIVE')
                     ? 'Output is not inactive'
                     : d._count.commands > 0
                       ? 'Previous command pending or unresolved; inspect before retrying'
@@ -155,44 +157,60 @@ export class DevicesService {
   }
 
   // A reed report cannot refresh presence, change capability or acknowledge a command.
-  async observeDoor(id: string, tokenHash: string, data: any) {
+  async observeDoor(id: string, tokenHash: string, data: unknown, receivedAt = Date.now()) {
     if (!isDoorObservation(data)) throw new BadRequestException();
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
-      const now = Date.now();
-      if (!inObservationWindow(data.at, now)) return false;
-      const stamp = new Date(data.at);
+      const clock = observationClock(data.at, receivedAt, Date.now());
+      if (!clock) return false;
+      const { sourceAt, observedAt } = clock;
       const updated = await tx.lockerDevice.updateMany({
         where: { id, enabled: true, tokenHash, health: { bootId: data.boot, offline: false },
-          OR: [{ doorObservedAt: null }, { doorObservedAt: { lt: stamp } }] },
-        data: { doorObservedAt: stamp, doorState: data.state },
+          OR: [
+            { doorSourceAt: { lt: sourceAt } },
+            { doorSourceAt: null, OR: [{ doorObservedAt: null }, { doorObservedAt: { lt: sourceAt } }] },
+          ] },
+        data: { doorSourceAt: sourceAt, doorObservedAt: observedAt, doorState: data.state },
       });
       return updated.count === 1;
     });
   }
 
-  async observeOutput(id: string, tokenHash: string, sample: { boot: string; at: number; output: string; seq: number }) {
-    if (!/^[a-f0-9]{32}$/.test(sample.boot) || !Number.isSafeInteger(sample.at) ||
-        !Number.isSafeInteger(sample.seq) || sample.seq < 1 || sample.seq > 0xffffffff ||
+  async observeOutput(
+    id: string, tokenHash: string, sample: { boot: string; at: number; output: string; seq: number },
+    receivedAt = Date.now(),
+  ): Promise<OutputObservationStatus> {
+    if (typeof sample.boot !== 'string' || !/^[a-f0-9]{32}$/.test(sample.boot) ||
+        !Number.isSafeInteger(sample.at) || sample.at <= 0 || !Number.isSafeInteger(sample.seq) ||
+        sample.seq < 1 || sample.seq > 0xffffffff ||
         !['ACTIVE', 'INACTIVE'].includes(sample.output)) throw new BadRequestException();
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
-      const device = await tx.lockerDevice.findFirst({ where: { id, enabled: true, tokenHash, health: { bootId: sample.boot } } });
-      if (!device || sample.at > Date.now() + 2000) return false;
+      const device = await tx.lockerDevice.findFirst({
+        where: { id, enabled: true, tokenHash, health: { bootId: sample.boot } },
+        include: { health: { select: { offline: true } } },
+      });
+      if (!device || sample.at > receivedAt + MAX_OBSERVATION_FUTURE_MS) return 'rejected';
+
+      const clock = observationClock(sample.at, receivedAt, Date.now());
+      const watermark = device.outputSourceAt ?? device.outputObservedAt ?? device.lastSeen;
+      const apply = !!clock && !device.health?.offline && (!watermark || clock.sourceAt > watermark ||
+        (clock.sourceAt.getTime() === watermark.getTime() && sample.output === 'INACTIVE' &&
+          device.outputState !== 'INACTIVE'));
       const created = await tx.deviceEvent.createMany({ skipDuplicates: true, data: [{
         deviceId: id, severity: 'INFO', type: 'OUTPUT_TRANSITION', dedupeKey: `${id}:output:${sample.boot}:${sample.seq}`,
-        details: { state: sample.output, at: sample.at, sequence: sample.seq },
+        details: { state: sample.output, at: sample.at, sequence: sample.seq, applied: apply },
       }] });
-      if (!created.count || !inObservationWindow(sample.at)) return false;
-      const watermark = device.outputObservedAt ?? device.lastSeen;
-      if (watermark && (sample.at < watermark.getTime() ||
-          (sample.at === watermark.getTime() && sample.output !== 'INACTIVE'))) return false;
-      await tx.lockerDevice.update({ where: { id }, data: { outputObservedAt: new Date(sample.at), outputState: sample.output } });
-      return true;
+      if (!created.count) return 'duplicate';
+      if (!apply) return 'historical';
+      await tx.lockerDevice.update({ where: { id }, data: {
+        outputSourceAt: clock.sourceAt, outputObservedAt: clock.observedAt, outputState: sample.output,
+      } });
+      return 'applied';
     });
   }
 
-  async heartbeat(id: string, b: any) {
+  async heartbeat(id: string, b: any, receivedAt = Date.now()) {
     if (
       !b ||
       !['OPEN', 'CLOSED', 'UNKNOWN'].includes(b.doorState) ||
@@ -213,48 +231,43 @@ export class DevicesService {
       await tx.$queryRaw`SELECT "id" FROM "LockerDevice" WHERE "id" = ${id} FOR UPDATE`;
       const device = await tx.lockerDevice.findUnique({ where: { id } });
       if (!device?.enabled) throw new UnauthorizedException();
-      const receivedAt = Date.now();
-      const sampled = b.observedAtMs;
-      const stamped = sampled !== undefined;
-      if (
-        stamped &&
-        (!Number.isSafeInteger(sampled) ||
-          !inObservationWindow(sampled, receivedAt))
-      ) {
-        throw new BadRequestException(
-          'Door observation timestamp outside freshness window',
-        );
-      }
-      const outputMs = b.outputObservedAtMs ?? sampled;
-      if (outputMs !== undefined && (!Number.isSafeInteger(outputMs) || !inObservationWindow(outputMs, receivedAt)))
-        throw new BadRequestException('Output observation timestamp outside freshness window');
-      const outputStamp = outputMs === undefined ? null : new Date(outputMs);
-      const observed = stamped ? new Date(sampled) : null;
-      // The persisted heartbeat clock orders health independently of the reed clock.
-      // At rollout lastSeen is the previous heartbeat's conservative lower bound.
+      const now = Date.now();
+      const clock = (at: unknown, label: string) => {
+        if (at === undefined) return null;
+        const sample = typeof at === 'number' ? observationClock(at, receivedAt, now) : null;
+        if (!sample) throw new BadRequestException(`${label} observation timestamp outside freshness window`);
+        return sample;
+      };
+      if (b.heartbeatAtMs !== undefined && (b.observedAtMs === undefined || b.outputObservedAtMs === undefined))
+        throw new BadRequestException('Separate heartbeat clock requires both observation timestamps');
+      const door = clock(b.observedAtMs, 'Door');
+      const output = clock(b.outputObservedAtMs ?? b.observedAtMs, 'Output');
+      const health = b.heartbeatAtMs === undefined ? door : clock(b.heartbeatAtMs, 'Heartbeat');
       const priorHeartbeat = device.heartbeatObservedAt ?? device.lastSeen;
-      if ((!observed && device.doorObservedAt) ||
-          (observed && priorHeartbeat && observed <= priorHeartbeat))
+      if ((!health && (device.doorObservedAt || device.heartbeatObservedAt)) ||
+          (health && priorHeartbeat && health.sourceAt <= priorHeartbeat))
         return { accepted: false, ignored: true };
-      const preserveDoor = !!(observed && device.doorObservedAt && observed <= device.doorObservedAt);
+      const doorWatermark = device.doorSourceAt ?? device.doorObservedAt;
+      const preserveDoor = !!(doorWatermark && (!door || door.sourceAt <= doorWatermark));
+      const outputWatermark = device.outputSourceAt ?? device.outputObservedAt;
+      const applyOutput = !outputWatermark || !!(output && output.sourceAt > outputWatermark);
       if (!(await this.reliability.heartbeat(tx, device, diagnostics, preserveDoor)))
         return { accepted: false, ignored: true };
       await tx.lockerDevice.update({
         where: { id },
         data: {
-          heartbeatObservedAt: observed,
-          ...(preserveDoor ? {} : { doorState: b.doorState, doorObservedAt: observed }),
-          lastSeen: new Date(
-            stamped ? Math.min(receivedAt, sampled) : receivedAt,
-          ),
-          ...(!device.outputObservedAt || (outputStamp && outputStamp > device.outputObservedAt) ?
-            { outputState: b.outputState, outputObservedAt: outputStamp } : {}),
+          heartbeatObservedAt: health?.sourceAt ?? null,
+          ...(preserveDoor ? {} : { doorState: b.doorState, doorSourceAt: door?.sourceAt ?? null,
+            doorObservedAt: door?.observedAt ?? null }),
+          lastSeen: health?.observedAt ?? new Date(receivedAt),
+          ...(applyOutput ? { outputState: b.outputState, outputSourceAt: output?.sourceAt ?? null,
+            outputObservedAt: output?.observedAt ?? null } : {}),
           firmwareVersion: b.firmwareVersion,
           actuationEnabled: b.actuationEnabled,
           maxPulseMs: b.maxPulseMs,
         },
       });
-      if (observed && diagnostics?.bootId && typeof b.otaValidatingUpdate === 'string' &&
+      if (health && diagnostics?.bootId && typeof b.otaValidatingUpdate === 'string' &&
           /^[a-f0-9-]{36}$/.test(b.otaValidatingUpdate)) {
         await tx.firmwareUpdate.updateMany({where:{id:b.otaValidatingUpdate,deviceId:id,
           deliveredAt:{not:null},result:null,release:{version:b.firmwareVersion}},data:{progress:'VALIDATING'}});
@@ -269,6 +282,14 @@ export class DevicesService {
       return { commandId: c.id, status: 'QUEUED', expiresAt: c.expiresAt };
     });
   }
+  private async pilotMaintenanceClear(tx: Prisma.TransactionClient) {
+    const [state] = await tx.$queryRaw<{ clear: boolean }[]>`
+      SELECT NOT EXISTS (SELECT FROM "OtaWindowRequest" WHERE status IN ('QUEUED','APPLYING'))
+         AND NOT EXISTS (SELECT FROM "FirmwareUpdate" WHERE result='UNKNOWN' OR
+           (result IS NULL AND ("deliveredAt" IS NOT NULL OR "expiresAt">clock_timestamp()))) AS clear`;
+    return state?.clear === true;
+  }
+
   async checkPulse(
     tx: Prisma.TransactionClient,
     id: string,
@@ -307,13 +328,16 @@ export class DevicesService {
     if (!d) throw new NotFoundException();
     if (
       !d.enabled ||
-      (scope && d.lockerId !== scope.lockerId) ||
+      (scope && (d.lockerId !== scope.lockerId || !customerPulseAllowed(d.lockerId, b.pulseMs))) ||
       !d.locker.isActive ||
       !d.actuationEnabled ||
       b.pulseMs > d.maxPulseMs
     )
       throw new ForbiddenException('Device is not armed or locker is inactive');
+    if (scope && b.pulseMs === HARD_MAX_PULSE_MS && !(await this.pilotMaintenanceClear(tx)))
+      throw new ConflictException('OTA maintenance requires customer access to remain disabled');
     if (
+      (scope && b.pulseMs === HARD_MAX_PULSE_MS && (!isFresh(d.doorObservedAt) || !isFresh(d.outputObservedAt))) ||
       !d.lastSeen ||
       !isFresh(d.lastSeen) ||
       !isFresh(d.doorObservedAt ?? d.lastSeen) ||
@@ -364,6 +388,7 @@ export class DevicesService {
     const deadline = Math.min(
       issuedAt.getTime() + COMMAND_TTL_MS,
       scope ? scope.endTime.getTime() - b.pulseMs : Infinity,
+      scope && b.pulseMs === HARD_MAX_PULSE_MS ? Number(process.env.CUSTOMER_PILOT_UNTIL_MS) - b.pulseMs : Infinity,
     );
     if (deadline <= issuedAt.getTime())
       throw new ConflictException('Insufficient time remaining for this pulse');
@@ -382,6 +407,8 @@ export class DevicesService {
     },
   ) {
     const { lockerId, issuedAt, deadline } = await this.checkPulse(tx, id, b, scope);
+    if (scope && !customerPulseAllowed(lockerId, b.pulseMs))
+      throw new ForbiddenException('Customer access is unavailable');
     return tx.deviceCommand.create({
       data: {
         deviceId: id,
@@ -467,8 +494,9 @@ export class DevicesService {
       if (c.reservationId) {
         // One final MVCC snapshot; never acquire reservation locks after the device lock.
         const now = Date.now();
-        if (Number(process.env.CUSTOMER_UNLOCK_PULSE_MS) !== c.pulseMs)
+        if (!customerPulseAllowed(c.lockerId, c.pulseMs, now))
           return null;
+        if (c.pulseMs === HARD_MAX_PULSE_MS && !(await this.pilotMaintenanceClear(tx))) return null;
         const authorized = await tx.deviceCommand.count({
           where: {
             id: c.id,
@@ -487,6 +515,10 @@ export class DevicesService {
                 maxPulseMs: { gte: c.pulseMs },
                 doorState: 'CLOSED',
                 OR: [{ doorObservedAt: null }, { doorObservedAt: { gt: new Date(now - freshnessMs()), lte: new Date(now) } }],
+                ...(c.pulseMs === HARD_MAX_PULSE_MS && {
+                  doorObservedAt: { gt: new Date(now - freshnessMs()), lte: new Date(now) },
+                  outputObservedAt: { gt: new Date(now - freshnessMs()), lte: new Date(now) },
+                }),
                 outputState: 'INACTIVE',
                 lastSeen: {
                   gt: new Date(now - freshnessMs()),
@@ -513,7 +545,7 @@ export class DevicesService {
             },
           },
         });
-        if (!authorized || Date.now() >= c.expiresAt.getTime()) return null;
+        if (!authorized || !customerPulseAllowed(c.lockerId, c.pulseMs) || Date.now() >= c.expiresAt.getTime()) return null;
       }
       if (!c.deliveredAt) {
         await tx.deviceCommand.update({

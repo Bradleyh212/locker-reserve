@@ -26,7 +26,7 @@ import {
 const stripePromise = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
   ? loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY)
   : null;
-type Locker = { id: string; code: string; location: string };
+type Locker = { id: string; code: string; displayName?: string | null; location: string };
 const headers = (r: PendingHold) => ({
   Authorization: `Bearer ${r.accessToken}`,
   "Idempotency-Key": r.requestKey,
@@ -339,7 +339,7 @@ export default function BookingPage() {
         >
           <h2>
             {r.reservation
-              ? label(r.reservation) + " · " + r.reservation.locker.code
+              ? label(r.reservation) + " · " + (r.reservation.locker.displayName ?? r.reservation.locker.code)
               : "Saved booking request"}
           </h2>
           {r.reservation && (
@@ -477,7 +477,7 @@ export default function BookingPage() {
             >
               {lockers.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.code} · {l.location}
+                  {l.displayName ?? l.code} · {l.location}
                 </option>
               ))}
             </select>

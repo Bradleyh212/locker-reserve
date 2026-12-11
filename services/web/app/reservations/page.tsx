@@ -17,12 +17,14 @@ type Reservation = {
 	createdAt: string
 	locker: {
 		code: string
+		displayName?: string | null
 	}
 }
 
 type Locker = {
 	id: string
 	code: string
+	displayName?: string | null
 	location: string
 	isActive: boolean
 }
@@ -134,7 +136,7 @@ function ReservationsAdmin() {
 							getDisplayReservationStatus(b),
 						)
 					case 'locker':
-						return a.locker.code.localeCompare(b.locker.code)
+						return (a.locker.displayName ?? a.locker.code).localeCompare(b.locker.displayName ?? b.locker.code)
 					case 'newest':
 					default:
 						return (
@@ -201,7 +203,7 @@ function ReservationsAdmin() {
 							<option value="ALL">All lockers</option>
 							{lockers.map((locker) => (
 								<option key={locker.id} value={locker.id}>
-									{locker.code}
+									{locker.displayName ?? locker.code}
 								</option>
 							))}
 						</select>

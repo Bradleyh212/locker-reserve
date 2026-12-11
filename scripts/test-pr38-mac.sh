@@ -1,0 +1,215 @@
+#!/bin/sh
+# Run independent PR #38 checks even when an earlier suite fails.
+set -u
+umask 077
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)" || exit 1
+
+mkdir -p .local-dev || exit 1
+logs=$(mktemp -d "$PWD/.local-dev/pr38-mac.XXXXXX") || exit 1
+summary="$logs/summary.txt"
+failed=0
+db_project=
+printf 'Verification logs: %s\n' "$logs"
+
+record() {
+  printf '%-7s %-23s %s\n' "$1" "$2" "$3" >> "$summary"
+}
+
+run() {
+  suite=$1
+  shift
+  printf 'Running %s\n' "$suite"
+  "$@" > "$logs/$suite.log" 2>&1
+  last_status=$?
+  if [ "$last_status" -eq 0 ]; then
+    record PASS "$suite" ''
+  else
+    record FAIL "$suite" "exit $last_status ($suite.log)"
+    failed=1
+  fi
+}
+
+skip() {
+  printf '%s\n' "$2" > "$logs/$1.log"
+  record SKIPPED "$1" "$2"
+  failed=1
+}
+
+package() (
+  folder=$1
+  shift
+  cd "services/$folder" || exit 1
+  "$@"
+)
+
+local_docker() (
+  set -e
+  if [ -n "${DOCKER_CONTEXT:-}" ] || [ -z "${DOCKER_HOST:-}" ]; then
+    context=$(docker context show)
+    endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$context")
+  else
+    endpoint=$DOCKER_HOST
+  fi
+  case "$endpoint" in
+    unix:///*) docker info >/dev/null ;;
+    *) printf '%s\n' 'Use a local Docker Unix socket for verification.' >&2; exit 1 ;;
+  esac
+)
+
+compose() {
+  docker compose -p "$db_project" -f infra/test/reservation-compose.yml "$@"
+}
+
+start_api_db() {
+  compose up -d --wait && compose exec -T postgres createdb -U ci locker_ci
+}
+
+api_fixture() (
+  export NODE_ENV=test DEVICE_MAX_PULSE_MS=5000
+  export DATABASE_URL='postgresql://ci:ci@127.0.0.1:55440/locker_ci?schema=public'
+  export REDIS_URL='redis://127.0.0.1:56390' JWT_SECRET='ci-only-fixture-signing-secret-32-characters'
+  export STRIPE_SECRET_KEY='sk_test_ci_fixture' STRIPE_WEBHOOK_SECRET='whsec_ci_fixture'
+  "$@"
+)
+
+build94() (
+  export PGPORT=55440
+  if command -v brew >/dev/null 2>&1; then
+    export PATH="$(brew --prefix libpq)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+  fi
+  for tool in createdb dropdb psql sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Missing %s. Install Homebrew libpq and coreutils.\n' "$tool" >&2
+      exit 1
+    }
+  done
+  sh scripts/staging/test-build94-upgrade.sh
+)
+
+finish() {
+  if [ -n "$db_project" ]; then
+    run api-db-cleanup compose down --volumes
+    db_project=
+  fi
+  printf '\nPR #38 verification summary\n'
+  cat "$summary"
+  printf '\nLogs: %s\n' "$logs"
+}
+trap 'finish; exit "$failed"' EXIT
+trap 'failed=1; exit 130' INT
+trap 'failed=1; exit 143' TERM
+
+run supervisor python3 scripts/test-dev-supervisor.py
+run docker-local local_docker
+docker_status=$last_status
+
+run api-install package api npm ci
+api_install=$last_status
+api_client=1
+if [ "$api_install" -eq 0 ]; then
+  run api-client package api npx --no-install prisma generate
+  api_client=$last_status
+else
+  skip api-client 'API install failed'
+fi
+if [ "$api_client" -eq 0 ]; then
+  run api-typecheck package api npx --no-install tsc --noEmit
+  run api-unit api_fixture package api env RUN_DEVICE_DB_TESTS=0 RUN_REALTIME_BENCH=0 npm test -- --ci --runInBand \
+    --testPathIgnorePatterns='\.integration\.spec\.ts$' 'realtime-benchmark\.spec\.ts$'
+else
+  skip api-typecheck 'Prisma client prerequisite failed'
+  skip api-unit 'Prisma client prerequisite failed'
+fi
+
+# Run the reservation project to completion before starting the separate API
+# project. Both publish PostgreSQL and Redis on the same loopback ports.
+api_db=1
+if [ "$docker_status" -eq 0 ]; then
+  run staging python3 scripts/staging/test-local.py --build --release-id "pr38-mac-$$"
+  if [ "$api_install" -eq 0 ]; then
+    run reservation sh scripts/test-reservation-e2e.sh --ci
+  else
+    skip reservation 'API install failed'
+  fi
+  if db_id=$(node -p 'require("node:crypto").randomUUID()'); then
+    db_project="locker-pr38-api-$db_id"
+    run api-db-start start_api_db
+    api_db=$last_status
+  else
+    skip api-db-start 'Node could not generate a disposable Compose project ID'
+  fi
+else
+  skip staging 'Local Docker unavailable'
+  skip reservation 'Local Docker unavailable'
+  skip api-db-start 'Local Docker unavailable'
+fi
+
+api_schema=1
+if [ "$api_db" -eq 0 ]; then
+  run build94 build94
+  if [ "$api_client" -eq 0 ]; then
+    run api-migrations api_fixture package api npx --no-install prisma migrate deploy
+    api_schema=$last_status
+  else
+    skip api-migrations 'Prisma client prerequisite failed'
+  fi
+else
+  skip build94 'Disposable API database unavailable'
+  skip api-migrations 'Disposable API database unavailable'
+fi
+
+if [ "$api_schema" -eq 0 ]; then
+  run api-device-db api_fixture package api env RUN_DEVICE_DB_TESTS=1 RUN_REALTIME_BENCH=0 \
+    npx --no-install jest --ci --runInBand --testPathPatterns='\.integration\.spec\.ts$'
+  run api-publication api_fixture package api env RUN_DEVICE_DB_TESTS=1 node --test scripts/publish-catalog.test.cjs
+  run api-realtime api_fixture package api env RUN_REALTIME_BENCH=1 \
+    npx --no-install jest --ci --runInBand --runTestsByPath src/devices/realtime-benchmark.spec.ts
+  run api-http api_fixture package api npm run test:e2e -- --ci --runInBand
+else
+  for suite in api-device-db api-publication api-realtime api-http; do
+    skip "$suite" 'Migrated disposable API database unavailable'
+  done
+fi
+if [ -n "$db_project" ]; then
+  run api-db-cleanup compose down --volumes
+  db_project=
+fi
+
+run mobile-install package mobile npm ci
+if [ "$last_status" -eq 0 ]; then
+  run mobile-typecheck package mobile npm run typecheck
+  run mobile-lint package mobile npm run lint
+  run mobile-unit package mobile npm test
+  run mobile-chromium package mobile npx --no-install playwright install chromium
+  if [ "$last_status" -eq 0 ]; then
+    run mobile-browser package mobile npm run test:e2e
+  else
+    skip mobile-browser 'Mobile Chromium install failed'
+  fi
+else
+  for suite in mobile-typecheck mobile-lint mobile-unit mobile-chromium mobile-browser; do
+    skip "$suite" 'Mobile install failed'
+  done
+fi
+
+run web-install package web npm ci
+if [ "$last_status" -eq 0 ]; then
+  run web-chromium package web npx --no-install playwright install chromium
+  web_chromium=$last_status
+  run web-build package web env NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:3001 \
+    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_ci_fixture npm run build
+  web_build=$last_status
+  if [ "$web_chromium" -ne 0 ] && [ "$web_build" -ne 0 ]; then
+    skip web-browser 'Web Chromium install and production build failed'
+  elif [ "$web_chromium" -ne 0 ]; then
+    skip web-browser 'Web Chromium install failed'
+  elif [ "$web_build" -ne 0 ]; then
+    skip web-browser 'Web production build failed'
+  else
+    run web-browser package web env PW_CHANNEL= npm run test:web
+  fi
+else
+  for suite in web-chromium web-build web-browser; do
+    skip "$suite" 'Web install failed'
+  done
+fi

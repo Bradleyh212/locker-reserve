@@ -4,9 +4,32 @@
     "slug": "lockerreserve-mobile",
     "version": "0.1.0",
     "scheme": "lockerreserve",
+    "icon": "./assets/logo-light.png",
     "userInterfaceStyle": "light",
-    "plugins": ["expo-router"],
-    "ios": { "supportsTablet": true },
-    "web": { "bundler": "metro" }
+    "plugins": [
+      "expo-router",
+      "expo-dev-client",
+      "expo-status-bar",
+      "expo-secure-store",
+      ["@stripe/stripe-react-native", { "enableGooglePay": false, "disableSPM": true }]
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.desmornes.lockerreserve",
+      "icon": {
+        "light": "./assets/logo-light.png",
+        "dark": "./assets/logo-dark.png"
+      },
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "LockerReserve uses your location to find nearby lockers."
+      }
+    },
+    "android": {
+      "package": "com.desmornes.lockerreserve"
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "orientation": "portrait"
   }
 }

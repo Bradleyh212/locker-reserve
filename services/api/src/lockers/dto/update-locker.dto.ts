@@ -12,6 +12,11 @@ export class UpdateLockerDto {
 	location?: string;
 
 	@IsOptional()
+	@IsString()
+	@Length(1, 50)
+	displayName?: string | null;
+
+	@IsOptional()
 	@IsBoolean()
 	isActive?: boolean;
 }

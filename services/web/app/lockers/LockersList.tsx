@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import { Archive, Cpu, Unplug, ChevronRight } from "lucide-react";
 import ConfirmAction from "../components/ConfirmAction";
+import LockerNameEditor from "./LockerNameEditor";
+import MapLocationEditor from "./MapLocationEditor";
 import { apiUrl, authFetch } from "../lib/auth";
 import { getApiErrorMessage } from "../lib/ui";
 import DeviceStatus, { deviceReadings } from "../devices/DeviceStatus";
@@ -12,8 +14,12 @@ import styles from "./inventory.module.css";
 export type Locker = {
   id: string;
   code: string;
+  displayName?: string | null;
   location: string;
   isActive: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
+  mapPublished?: boolean;
 };
 type Props = {
   lockers: Locker[];
@@ -75,13 +81,15 @@ export default function LockersList({
   function actions(l: Locker, d?: Device) {
     return (
       <div className={styles.actions}>
+        <LockerNameEditor key={l.displayName ?? l.code} locker={l} changed={changed} />
+        <MapLocationEditor key={[l.id, l.latitude, l.longitude, l.mapPublished].join(":")} locker={l} changed={changed} />
         <ConfirmAction
           disabled={!!busy}
           className={styles.toggle}
           question={
             l.isActive
               ? {
-                  title: "Deactivate locker " + l.code + "?",
+                  title: "Deactivate locker " + (l.displayName ?? l.code) + "?",
                   detail:
                     "It will be hidden from public availability searches.",
                   keep: "Keep active",
@@ -142,14 +150,14 @@ export default function LockersList({
               <section
                 key={l.id}
                 className={"card " + styles.card}
-                aria-label={"Locker " + l.code}
+                aria-label={"Locker " + (l.displayName ?? l.code)}
               >
                 <header className={styles.cardHead}>
                   <span className={styles.mark}>
                     <Archive size={21} />
                   </span>
                   <div>
-                    <h3>Locker {l.code}</h3>
+                    <h3>Locker {l.displayName ?? l.code}</h3>
                     <p>{l.location}</p>
                   </div>
                   {badge(l)}
@@ -255,7 +263,7 @@ export default function LockersList({
                 };
                 return (
                   <tr key={l.id}>
-                    <th scope="row">{l.code}</th>
+                    <th scope="row">{l.displayName ?? l.code}</th>
                     <td>{l.location}</td>
                     <td>{badge(l)}</td>
                     <td>

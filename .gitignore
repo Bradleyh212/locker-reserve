@@ -154,3 +154,7 @@ vite.config.ts.timestamp-*
 scripts/__pycache__/
 
 scripts/staging/__pycache__/
+
+# Expo generated native projects
+/services/mobile/ios/
+/services/mobile/android/

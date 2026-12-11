@@ -24,9 +24,11 @@ type Readiness = {
   serverNow: string;
   available: boolean;
   code: string;
+  authorizationValidUntil?: string | null;
+  unlockMode?: "PHYSICAL";
   retryAt?: string;
   commands: Command[];
-  door: null | { state: string; observedAt: string | null; fresh: boolean };
+  door: null | { state: string; observedAt: string | null; expiresAt?: string | null; fresh: boolean };
 };
 const labels: Record<string, string> = {
   PENDING: "Request accepted",
@@ -48,6 +50,11 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     [backup, setBackup] = useState<PendingHold | null>(null),
     [saved, setSaved] = useState(false);
   const [lastRequest, setLastRequest] = useState<Command | null>(null);
+  const validUntil = useRef(0);
+  const doorUntil = useRef(0);
+  const authorizationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const freshnessTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const { lockerId, startTime, endTime } = record.reservation!;
   const busy = useRef(false),
     sequence = useRef(0);
   const headers = useCallback(
@@ -59,6 +66,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
   );
   const refresh = useCallback(async () => {
     const n = ++sequence.current;
+    const requestedAt = performance.now();
     const response = await fetch(
       apiUrl(`/v1/customer/reservations/${encodeURIComponent(id)}/access`),
       {
@@ -67,7 +75,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
         signal: AbortSignal.timeout(8000),
       },
     );
-    const data = await response.json();
+    const data: Readiness & { message?: string | string[] } = await response.json();
     if (!response.ok)
       throw new Error(
         getApiErrorMessage(data, "Could not verify the digital key."),
@@ -97,11 +105,35 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
       }
     }
     if (sequence.current !== n) return;
-    setState(data);
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname) &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(apiUrl("/"), window.location.origin).hostname);
+    const pilot = data.unlockMode === "PHYSICAL" && lockerId === "518cf2f3-c0db-46b0-8138-f579f76aac3c";
+    const newest = command ?? data.commands?.[0];
+    const resolved = Array.isArray(data.commands) && (!newest ||
+      ["OUTPUT_PULSE_COMPLETED", "REJECTED", "FAILED", "EXPIRED"].includes(newest.status));
+    const server = Date.parse(data.serverNow);
+    const bound = (value?: string | null) => value ? requestedAt + Date.parse(value) - server : 0;
+    doorUntil.current = bound(data.door?.expiresAt);
+    validUntil.current = Math.min(bound(data.authorizationValidUntil), requestedAt + Date.parse(endTime) - server, doorUntil.current);
+    const now = performance.now();
+    const doorVerified = data.door?.fresh === true && !!data.door.observedAt &&
+      Number.isFinite(Date.parse(data.door.observedAt)) && now < doorUntil.current;
+    const available = data.available === true && (local || pilot) && resolved &&
+      data.code === "READY" && data.paymentState === "SUCCEEDED" &&
+      doorVerified && data.door?.state === "CLOSED" &&
+      Date.parse(startTime) <= server && now < validUntil.current;
+    setState({ ...data, available });
     setLastRequest(command);
-    setVerified(true);
+    clearTimeout(freshnessTimer.current);
+    clearTimeout(authorizationTimer.current);
+    setVerified(doorVerified);
+    if (doorVerified)
+      freshnessTimer.current = setTimeout(() => setVerified(false), Math.ceil(doorUntil.current - now));
+    if (available)
+      authorizationTimer.current = setTimeout(() => setState(prev => prev && { ...prev, available: false }),
+        Math.ceil(validUntil.current - now));
     setError("");
-  }, [id, creationKey, headers]);
+  }, [id, creationKey, headers, lockerId, startTime, endTime]);
   useEffect(() => {
     const invalidate = () => {
       sequence.current++;
@@ -129,10 +161,8 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     void poll();
     const timer = setInterval(() => void poll(), 3000);
     const visible = () => {
-      if (document.visibilityState === "visible") {
-        setVerified(false);
-        void poll();
-      }
+      stale();
+      if (document.visibilityState === "visible") void poll();
     };
     const stale = () => {
       setVerified(false);
@@ -144,6 +174,8 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     return () => {
       stopped = true;
       invalidate();
+      clearTimeout(freshnessTimer.current);
+      clearTimeout(authorizationTimer.current);
       clearInterval(timer);
       window.removeEventListener("focus", visible);
       window.removeEventListener("offline", stale);
@@ -151,7 +183,8 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     };
   }, [refresh]);
   async function send(key: string) {
-    if (busy.current) return;
+    if (busy.current || !verified || !state?.available || document.visibilityState !== "visible" ||
+        performance.now() >= validUntil.current) return;
     busy.current = true;
     sequence.current++;
     setSending(true);
@@ -193,7 +226,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     }
   }
   function prepare() {
-    if (busy.current || !verified || !state?.available) return;
+    if (busy.current || !verified || !state?.available || performance.now() >= validUntil.current) return;
     const current =
       getPendingHolds().find((r) => r.requestKey === creationKey) ?? record;
     const key =
@@ -218,10 +251,10 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
   return (
     <section
       className="card card-pad"
-      aria-label={`Digital key for ${record.reservation!.locker.code}`}
+      aria-label={`Digital key for ${record.reservation!.locker.displayName ?? record.reservation!.locker.code}`}
       style={{ marginTop: 12 }}
     >
-      <h3>Digital key · {record.reservation!.locker.code}</h3>
+      <h3>Digital key · {record.reservation!.locker.displayName ?? record.reservation!.locker.code}</h3>
       <p>
         {record.reservation!.locker.location} ·{" "}
         {formatDateTime(record.reservation!.startTime)} —{" "}

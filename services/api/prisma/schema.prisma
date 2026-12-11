@@ -19,6 +19,10 @@ model Locker {
   code      String   @unique
   location  String
   isActive  Boolean  @default(true)
+  latitude     Float?
+  longitude    Float?
+  mapPublished Boolean @default(false)
+  displayName String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -84,8 +88,10 @@ model LockerDevice {
   lastSeen DateTime?
   heartbeatObservedAt DateTime?
   doorObservedAt DateTime?
+  doorSourceAt DateTime?
   doorState String @default("UNKNOWN")
   outputObservedAt DateTime?
+  outputSourceAt DateTime?
   outputState String @default("INACTIVE")
   firmwareVersion String @default("unknown")
   actuationEnabled Boolean @default(false)

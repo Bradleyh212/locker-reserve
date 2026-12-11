@@ -7,6 +7,7 @@ import { createClient } from 'redis';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { configureProxy } from '../../src/proxy-config';
 import { PaymentsService } from '../../src/payments/payments.service';
 import { ReservationsService } from '../../src/reservations/reservations.service';
 import Stripe from 'stripe';
@@ -37,6 +38,9 @@ export class Harness {
   http() {
     return request(this.app.getHttpServer());
   }
+  setTrustedProxy(peer?: string) {
+    configureProxy(this.app.getHttpAdapter().getInstance(), { TRUSTED_PROXY_IP: peer });
+  }
   async start() {
     this.redis.on('error', () => {
       /* connect/command promises surface Redis failures. */
@@ -53,6 +57,7 @@ export class Harness {
       imports: [AppModule],
     }).compile();
     this.app = module.createNestApplication({ rawBody: true });
+    this.setTrustedProxy();
     // Mock only outbound Stripe creation; use the real signature parser/handler.
     this.stripe = (
       this.app.get(PaymentsService) as unknown as { stripe: StripeClient }
@@ -94,7 +99,7 @@ export class Harness {
     for (const id of this.app.get(SchedulerRegistry).getIntervals())
       this.app.get(SchedulerRegistry).deleteInterval(id);
   }
-  async reset() {
+  async reset(lockerId?: string) {
     if (!this.ownsLease) throw new Error('Test isolation lease not acquired');
     jest.useRealTimers();
     this.now = Date.now();
@@ -128,7 +133,7 @@ export class Harness {
     this.eventNumber = 0;
     this.lockerId = (
       await this.db.locker.create({
-        data: { code: 'E2E-101', location: 'test-only' },
+        data: { id: lockerId, code: 'E2E-101', location: 'test-only', mapPublished: true, latitude: 0, longitude: 0 },
       })
     ).id;
     await this.db.lockerDevice.create({
@@ -178,13 +183,14 @@ export class Harness {
   availability(range = this.range()) {
     return this.http().get('/public/lockers/availability').query(range);
   }
-  heartbeat(doorState = 'CLOSED', outputState = 'INACTIVE') {
+  heartbeat(doorState = 'CLOSED', outputState = 'INACTIVE', observedAtMs?: number) {
     return this.http()
       .post('/v1/device/heartbeat')
       .set('Authorization', `Bearer ${this.token}`)
       .send({
         doorState,
         outputState,
+        observedAtMs,
         firmwareVersion: 'e2e-simulator',
         actuationEnabled: true,
         maxPulseMs: 5000,

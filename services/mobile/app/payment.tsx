@@ -2,7 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { CreditCard } from "lucide-react-native";
-import { demoRate } from "../src/model";
+import { demoRate, lockerDisplayCode } from "../src/model";
 import { useSession } from "../src/session";
 import { Button, c, Copy, Heading, NeedSelection, Page, s } from "../src/ui";
 export default function Payment() {
@@ -34,7 +34,7 @@ export default function Payment() {
           ${(slot.hours * demoRate).toFixed(2)} CAD
         </Text>
         <Text style={{ color: "#E2DCD6" }}>
-          {selected.code} · {selected.location}
+          {lockerDisplayCode(selected)} · {selected.location}
         </Text>
       </View>
       <Copy>

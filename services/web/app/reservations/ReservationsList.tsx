@@ -21,6 +21,7 @@ type Reservation = {
 	createdAt: string
 	locker: {
 		code: string
+		displayName?: string | null
 	}
 }
 
@@ -117,7 +118,7 @@ export default function ReservationsList({
 								return (
 									<tr key={reservation.id}>
 										<td>
-											<strong>{reservation.locker.code}</strong>
+											<strong>{reservation.locker.displayName ?? reservation.locker.code}</strong>
 										</td>
 										<td>
 											<span className={getReservationStatusClass(displayStatus)}>
@@ -148,7 +149,7 @@ export default function ReservationsList({
 
 												{canCancel ? (
 													<ConfirmAction
-														question={{ title: `Cancel reservation for ${reservation.locker.code}?`, keep: "Keep reservation", confirm: "Cancel reservation" }}
+														question={{ title: `Cancel reservation for ${reservation.locker.displayName ?? reservation.locker.code}?`, keep: "Keep reservation", confirm: "Cancel reservation" }}
 															onAction={() => void cancelReservation(reservation.id)}
 														disabled={loadingId === reservation.id}
 														className="button button-danger"

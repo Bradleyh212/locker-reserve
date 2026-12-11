@@ -7,11 +7,11 @@ namespace locker {
 class DoorHeartbeat {
  public:
   void disconnected() { resync_ = true; }
-  bool due(DoorState current, bool fresh, std::uint32_t now) const {
+  bool due(DoorState current, std::uint32_t now) const {
     const auto elapsed = now - attemptedAt_;
     if (!attempted_ || resync_) return true;
     if (elapsed >= 5000) return true;  // periodic fallback, including failures
-    return accepted_ && fresh && current != reported_;
+    return accepted_ && current != reported_;
   }
   void attempted(std::uint32_t now, DoorState reported, bool accepted) {
     attemptedAt_ = now;

@@ -6,7 +6,7 @@ export PGHOST=127.0.0.1 PGUSER=ci PGPASSWORD=ci
 schema=services/api/prisma/migrations
 db=locker_ci_upgrade_$$
 case "$db" in locker_ci_upgrade_*) ;; *) exit 1;; esac
-pin=$(git ls-tree "HEAD:$schema" | awk '$4 !~ /^20261205/' | sha256sum | cut -d' ' -f1)
+pin=$(git ls-tree "HEAD:$schema" | awk '$4 < "20261205" || $4 == "migration_lock.toml"' | sha256sum | cut -d' ' -f1)
 test "$pin" = c2365aac3ed63dde18fb51de5c758193a83c27ef300026ad276571c4dc99529e
 createdb --maintenance-db=locker_ci "$db"
 trap 'dropdb --maintenance-db=locker_ci "$db"' EXIT

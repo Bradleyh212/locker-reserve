@@ -48,19 +48,22 @@ export class DeviceSocket implements OnModuleDestroy {
         this.sessions.get(device.id)?.terminate();
         this.sessions.set(device.id, socket);
         let alive = true;
-        let writing: DoorObservation | undefined;
-        let latest: DoorObservation | undefined;
+        type ReceivedDoor = { sample: DoorObservation; receivedAt: number };
+        let writing: ReceivedDoor | undefined;
+        let latest: ReceivedDoor | undefined;
+        const outputV2 = req.headers['x-locker-observation'] === '2';
+        const outputCounts = { received: 0, applied: 0, historical: 0, duplicate: 0, rejected: 0 };
         const counts = { received: 0, accepted: 0, rejected: 0, coalesced: 0 };
         const current = () => this.sessions.get(device.id) === socket && socket.readyState === WebSocket.OPEN;
         const reply = (status: 'accepted' | 'rejected' | 'coalesced') => {
           counts[status]++;
           if (current() && socket.bufferedAmount < 1024) socket.send(status === 'accepted' ? 'observed' : status);
         };
-        const drain = async (first: DoorObservation) => {
+        const drain = async (first: ReceivedDoor) => {
           writing = first;
           try {
             while (writing && current()) {
-              const accepted = await this.devices.observeDoor(device.id, device.tokenHash, writing);
+              const accepted = await this.devices.observeDoor(device.id, device.tokenHash, writing.sample, writing.receivedAt);
               reply(accepted ? 'accepted' : 'rejected');
               writing = latest;
               latest = undefined;
@@ -86,36 +89,39 @@ export class DeviceSocket implements OnModuleDestroy {
         const expiry = setTimeout(() => socket.close(1000), 300000);
         socket.on('close', () => {
           latest = undefined;
-          this.logger.log({ deviceId: device.id, event: 'wss-door-session', ...counts });
+          this.logger.log({ deviceId: device.id, event: 'wss-observation-session', door: counts, output: outputCounts });
           clearInterval(ping);
           clearTimeout(expiry);
           if (this.sessions.get(device.id) === socket) this.sessions.delete(device.id);
         });
         socket.on('message', (raw, binary) => {
           if (binary || ++frames > 220) return socket.close(1008);
-          counts.received++;
+          const receivedAt = Date.now();
           let sample: unknown;
           try { sample = JSON.parse(raw.toString()); } catch { return socket.close(1008); }
           if (sample && typeof sample === 'object' && 'output' in sample) {
+            outputCounts.received++;
             if (++outputPending > 16) return socket.close(1013);
             const edge = sample as Parameters<DevicesService['observeOutput']>[2];
             outputWrites = outputWrites.then(async () => {
               if (!current()) return;
-              await this.devices.observeOutput(device.id, device.tokenHash, edge);
-              if (current()) socket.send('out:' + edge.seq);
+              const status = await this.devices.observeOutput(device.id, device.tokenHash, edge, receivedAt);
+              outputCounts[status]++;
+              if (current()) socket.send(outputV2 ? `out:${status[0]}:${edge.seq}` : `out:${edge.seq}`);
             }).catch(() => { socket.close(1008); }).finally(() => { outputPending--; });
             return;
           }
+          counts.received++;
           if (!isDoorObservation(sample)) return socket.close(1008);
-          if (!inObservationWindow(sample.at)) return reply('rejected');
-          if (!writing) { void drain(sample); return; }
+          if (!inObservationWindow(sample.at, receivedAt)) return reply('rejected');
+          if (!writing) { void drain({ sample, receivedAt }); return; }
           // A physical socket belongs to one boot. Only a strictly newer sample
           // may displace the pending observation. Recheck under the DB lock on drain.
-          if (sample.boot !== writing.boot || sample.at <= (latest ?? writing).at) return reply('rejected');
+          if (sample.boot !== writing.sample.boot || sample.at <= (latest ?? writing).sample.at) return reply('rejected');
           if (latest) reply('coalesced');
-          latest = sample;
+          latest = { sample, receivedAt };
         });
-        if (req.headers['x-locker-output'] === '1') socket.send('output_v1');
+        if (req.headers['x-locker-output'] === '1') socket.send(outputV2 ? 'output_v2' : 'output_v1');
         this.wake(device.id); // Resynchronize via authenticated GET even if a hint was lost.
       });
     } catch { stream.destroy(); }

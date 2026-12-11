@@ -1,3 +1,4 @@
+import { observationClock } from './device-health';
 import { DeviceReliabilityService } from './device-reliability.service';
 import { isFresh, parseDiagnostics } from './device-health';
 const diag = {
@@ -120,6 +121,16 @@ describe('reliability transitions', () => {
     expect(isFresh(new Date(Date.now() - 15000))).toBe(false);
     process.env.DEVICE_HEARTBEAT_FRESH_MS = '60000';
     expect(() => isFresh(new Date())).toThrow();
+  });
+  it('keeps the source clock independent and expires queued and future-skewed observations conservatively', () => {
+    const now = 200_000;
+    expect(observationClock(now + 2000, now, now)).toEqual({
+      sourceAt: new Date(now + 2000), observedAt: new Date(now),
+    });
+    expect(observationClock(now + 2001, now, now)).toBeNull();
+    expect(observationClock(now - 14_900, now, now + 100)).toBeNull();
+    expect(observationClock(now - 15_000, now, now)).toBeNull();
+    expect(observationClock(now - 14_999, now, now)?.observedAt).toEqual(new Date(now - 14_999));
   });
   it('rechecks stale devices under lock and uses stable deduplication keys', async () => {
     device.lastSeen = new Date(Date.now() - 20000);

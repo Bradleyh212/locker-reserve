@@ -14,8 +14,8 @@ int main() {
   };
   acknowledge(0, locker::DoorState::Closed, 200, true, false);
   assert(diagnostics.canPoll(true) && !diagnostics.canPoll(false));
-  assert(heartbeat.due(locker::DoorState::Open, true, 499));
-  assert(heartbeat.due(locker::DoorState::Open, true, 500));
+  assert(heartbeat.due(locker::DoorState::Open, 499));
+  assert(heartbeat.due(locker::DoorState::Open, 500));
 
   // An ignored, malformed, negative or failed acknowledgement closes the
   // command gate and keeps the periodic retry, even after another transition.
@@ -23,9 +23,9 @@ int main() {
     acknowledge(1000, locker::DoorState::Open, scenario == 3 ? 500 : 200,
                 scenario != 1 && scenario != 2, scenario == 0);
     assert(!diagnostics.canPoll(true));
-    assert(!heartbeat.due(locker::DoorState::Closed, true, 1500));
-    assert(!heartbeat.due(locker::DoorState::Closed, true, 5999));
-    assert(heartbeat.due(locker::DoorState::Closed, true, 6000));
+    assert(!heartbeat.due(locker::DoorState::Closed, 1500));
+    assert(!heartbeat.due(locker::DoorState::Closed, 5999));
+    assert(heartbeat.due(locker::DoorState::Closed, 6000));
   }
   acknowledge(6000, locker::DoorState::Closed, 200, true, false);
   diagnostics.observeWifi(false);
@@ -33,11 +33,11 @@ int main() {
   assert(!diagnostics.canPoll(true) && diagnostics.wifiDisconnects == 1);
   diagnostics.observeWifi(true);
   assert(!diagnostics.canPoll(true));
-  assert(heartbeat.due(locker::DoorState::Open, true, 6500));
+  assert(heartbeat.due(locker::DoorState::Open, 6500));
   acknowledge(6500, locker::DoorState::Open, 200, true, false);
   assert(diagnostics.canPoll(true));
-  assert(!heartbeat.due(locker::DoorState::Open, true, 11499));
-  assert(heartbeat.due(locker::DoorState::Open, true, 11500));
+  assert(!heartbeat.due(locker::DoorState::Open, 11499));
+  assert(heartbeat.due(locker::DoorState::Open, 11500));
   locker::DeviceDiagnostics reboot;
   reboot.observeWifi(true);
   assert(!reboot.canPoll(true));

@@ -5,9 +5,12 @@ import {
   Headers,
   Param,
   Post,
+  Req,
   UseGuards,
   ValidationPipe,
 } from '@nestjs/common';
+import type { Request } from 'express';
+import { customerInventoryScope, prototypeBookingCredentials } from '../lockers/inventory-visibility';
 import { bearerHash, creationKey } from '../customer/access-policy';
 import { ReservationCredentialGuard } from '../customer/reservation-credential.guard';
 import { PaymentsService } from '../payments/payments.service';
@@ -25,11 +28,13 @@ export class PublicReservationsController {
   async hold(
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
     dto: CreateHoldDto,
+    @Req() req: Request,
     @Headers('authorization') header?: string,
     @Headers('idempotency-key') key?: string,
   ) {
-    const hash = bearerHash(header);
-    const r = await this.holds.createHold(dto, hash, creationKey(key));
+    const { owner, invite } = prototypeBookingCredentials(header);
+    const hash = bearerHash(owner);
+    const r = await this.holds.createHold(dto, hash, creationKey(key), customerInventoryScope(req.secure, invite));
     return this.payments.snapshot(r.id, hash);
   }
   @Get('recovery')

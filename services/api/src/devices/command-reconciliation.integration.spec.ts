@@ -57,13 +57,18 @@ suite('operator acknowledgement HTTP/PostgreSQL safety', () => {
       },
     });
   async function ready() {
+    const observedAt = new Date(Date.now() - 50);
     await db.lockerDevice.update({
       where: { id: deviceId },
       data: {
         enabled: true,
         actuationEnabled: true,
-        lastSeen: new Date(Date.now() - 50),
-        doorObservedAt: new Date(Date.now() - 50),
+        lastSeen: observedAt,
+        heartbeatObservedAt: null,
+        doorObservedAt: observedAt,
+        doorSourceAt: null,
+        outputObservedAt: observedAt,
+        outputSourceAt: null,
         doorState: 'CLOSED',
         outputState: 'INACTIVE',
         maxPulseMs: 200,

@@ -3,6 +3,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Header,
   Headers,
   HttpCode,
   Param,
@@ -23,7 +24,9 @@ export class AdminDevicesController {
     private readonly service: DevicesService,
     private readonly reliability: DeviceReliabilityService,
   ) {}
-  @Get() list() {
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  list() {
     return this.service.list();
   }
   @Get(':id/reliability')
@@ -67,8 +70,9 @@ export class DeviceController {
     @Headers('authorization') auth: string,
     @Body() body: unknown,
   ) {
+    const receivedAt = Date.now();
     const d = await this.service.authenticate(auth);
-    return this.service.heartbeat(d.id, body);
+    return this.service.heartbeat(d.id, body, receivedAt);
   }
   @Get('commands/next')
   async next(@Headers('authorization') auth: string, @Res() res: Response) {

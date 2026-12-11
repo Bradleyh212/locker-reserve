@@ -23,6 +23,7 @@ type StatusBreakdown = {
 
 type RecentReservation = {
 	id: string
+	lockerDisplayName?: string | null
 	lockerCode: string
 	startTime: string
 	endTime: string
@@ -621,7 +622,7 @@ function RecentReservationsTable({
 									<tr key={reservation.id}>
 										<td>{formatReservationId(reservation.id)}</td>
 										<td>
-											<strong>{reservation.lockerCode}</strong>
+											<strong>{reservation.lockerDisplayName ?? reservation.lockerCode}</strong>
 										</td>
 										<td>Guest</td>
 										<td>{formatDateTime(reservation.startTime)}</td>

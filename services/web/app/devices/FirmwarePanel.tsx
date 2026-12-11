@@ -33,7 +33,7 @@ export type Snapshot = {
   } | null;
   releases: Release[];
   history: Update[];
-  outputEvents?: { id: string; at: number; state: string }[];
+  outputEvents?: { id: string; at: number; state: string; applied?: boolean }[];
 };
 
 export function stage(u: Update) {

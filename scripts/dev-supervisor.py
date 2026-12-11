@@ -208,30 +208,53 @@ def prepare(name, env):
     else: say(f'{name}: dependency fingerprint unchanged; no install.')
 
 
-def group_alive(pid):
-    try: os.killpg(pid, 0); return True
-    except ProcessLookupError: return False
+def group_alive(pid, *, signal_target=False):
+    try:
+        os.killpg(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # macOS can deny the probe after SIGTERM while terminated members
+        # remain visible. Use ps for liveness only, never to widen ownership.
+        try:
+            rows = command(['ps', '-axo', 'pgid=,stat='], timeout=5)
+        except (sp.SubprocessError, OSError) as exc:
+            raise RuntimeError(f'Cannot inspect tracked process group {pid}; check dev-status.sh.') from exc
+        alive = any(pgid == str(pid) and not state.startswith('Z')
+                    for pgid, state in (row.split() for row in rows.splitlines() if row.strip()))
+        if alive and signal_target:
+            raise RuntimeError(f'Cannot signal tracked process group {pid}; check dev-status.sh.')
+        return alive
 
 
 def terminate_groups(entries):
-    # A live leader with a different creation time is a reused PID, not ours.
+    # A leader still held by Popen cannot have its PID recycled. Otherwise
+    # require the recorded identity before signaling the group.
+    def owns_leader(pid, tag):
+        current = identity(pid)
+        if tag and current:
+            return current == tag
+        return any(child.pid == pid and child.returncode is None for _, child, _ in CHILDREN)
+
     eligible=[]
     for pid, tag in entries:
-        current=identity(pid)
-        if current and current != tag: continue
-        if group_alive(pid):
-            eligible.append((pid,tag))
-            try: os.killpg(pid,signal.SIGTERM)
+        if pid <= 1 or pid == os.getpgrp(): continue
+        if not owns_leader(pid, tag): continue
+        if group_alive(pid, signal_target=True):
+            try:
+                os.killpg(pid,signal.SIGTERM)
+                eligible.append((pid,tag))
             except ProcessLookupError: pass
     deadline=time.monotonic()+10
-    while time.monotonic()<deadline:
+    while eligible and time.monotonic()<deadline:
         for _, child, _ in CHILDREN: child.poll()  # Reap leaders while checking descendants.
-        if not any(group_alive(pid) for pid,_ in eligible): break
-        time.sleep(.1)
+        eligible = [(pid, tag) for pid, tag in eligible if group_alive(pid)]
+        if eligible: time.sleep(.1)
     for pid,tag in eligible:
-        current=identity(pid)
-        if current and current != tag: continue
-        if group_alive(pid):
+        if group_alive(pid, signal_target=True):
+            if not owns_leader(pid, tag):
+                raise RuntimeError(f'Cannot verify the leader of lingering group {pid}; check dev-status.sh.')
             try: os.killpg(pid,signal.SIGKILL)
             except ProcessLookupError: pass
 

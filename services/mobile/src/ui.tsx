@@ -1,13 +1,9 @@
-import { router, usePathname } from "expo-router";
+import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import {
   ArrowLeft,
   ArrowRight,
-  Bookmark,
-  Compass,
-  House,
   LockKeyhole,
-  Settings2,
 } from "lucide-react-native";
 import {
   Pressable,
@@ -18,7 +14,9 @@ import {
   type TextStyle,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { PropsWithChildren } from "react";
+import type { PropsWithChildren, ReactNode } from "react";
+import { ExplorerMenu } from "./explorer-menu";
+import { MapListSwitch } from "./map-list-switch";
 import { useSession } from "./session";
 export const c = {
   paper: "#F8F6F1",
@@ -179,17 +177,23 @@ export function ModeLabel() {
     </Text>
   );
 }
-const tabs = [
-  { path: "/home", label: "Home", Icon: House },
-  { path: "/discover", label: "Discover", Icon: Compass },
-  { path: "/reservations", label: "Saved", Icon: Bookmark },
-  { path: "/settings", label: "Settings", Icon: Settings2 },
-] as const;
 export function Page({
   children,
   back = false,
-}: PropsWithChildren<{ back?: boolean }>) {
-  const path = usePathname();
+  discoveryNav = true,
+  showModeLabel = true,
+  scrollEnabled = true,
+  footer,
+  onContentHeightChange,
+}: PropsWithChildren<{
+  back?: boolean;
+  discoveryNav?: boolean;
+  showModeLabel?: boolean;
+  scrollEnabled?: boolean;
+  footer?: ReactNode;
+  onContentHeightChange?: (height: number) => void;
+}>) {
+  const { openDiscovery } = useSession();
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.paper }}>
       <StatusBar style="dark" />
@@ -199,70 +203,70 @@ export function Page({
         <View
           style={[s.between, { paddingHorizontal: 22, paddingVertical: 14 }]}
         >
-          {back ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Go back"
-              onPress={() =>
-                router.canGoBack() ? router.back() : router.replace("/home")
-              }
-              style={[s.row, { minHeight: 44 }]}
-            >
-              <ArrowLeft color={c.red} size={20} />
-              <Text style={s.strong}>Back</Text>
-            </Pressable>
-          ) : (
-            <Brand />
-          )}
-          <ModeLabel />
+          <View style={s.row}>
+            <ExplorerMenu />
+            {back && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Go back"
+                onPress={() =>
+                  router.canGoBack()
+                    ? router.back()
+                    : router.replace("/discover")
+                }
+                style={[s.row, { minHeight: 44 }]}
+              >
+                <ArrowLeft color={c.red} size={20} />
+                <Text style={s.strong}>Back</Text>
+              </Pressable>
+            )}
+          </View>
+          <View style={s.row}>
+            {showModeLabel && <ModeLabel />}
+          </View>
         </View>
         <ScrollView
+          onLayout={(e) =>
+            onContentHeightChange?.(e.nativeEvent.layout.height)
+          }
+          scrollEnabled={scrollEnabled}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{
             padding: 22,
-            paddingTop: 12,
-            paddingBottom: 30,
-            gap: 18,
+            paddingTop: footer ? 6 : 12,
+            paddingBottom: footer ? 8 : 30,
+            gap: footer ? 8 : 18,
+            flexGrow: footer ? 1 : undefined,
+            justifyContent: footer ? "space-evenly" : undefined,
           }}
         >
           {children}
         </ScrollView>
-        <View
-          style={{
-            flexDirection: "row",
-            borderTopWidth: 1,
-            borderColor: c.line,
-            backgroundColor: c.paper,
-            paddingVertical: 6,
-          }}
-        >
-          {tabs.map(({ path: to, label, Icon }) => (
-            <Pressable
-              key={to}
-              accessibilityRole="button"
-              accessibilityState={{ selected: path === to }}
-              onPress={() => router.navigate(to)}
-              style={{
-                flex: 1,
-                gap: 3,
-                minHeight: 52,
-                alignItems: "center",
-                justifyContent: "center",
+        {footer && (
+          <View style={{
+            paddingHorizontal: 22,
+            paddingTop: 8,
+            paddingBottom: 8,
+            gap: 8,
+          }}>
+            {footer}
+          </View>
+        )}
+        {discoveryNav && (
+          <View style={{
+            marginHorizontal: 20,
+            marginBottom: 8,
+          }}>
+            <MapListSwitch
+              neutral
+              list={false}
+              onChange={(next) => {
+                openDiscovery(next);
+                router.dismissTo("/discover");
               }}
-            >
-              <Icon color={path === to ? c.red : c.sub} size={21} />
-              <Text
-                style={{
-                  color: path === to ? c.red : c.sub,
-                  fontSize: 12,
-                  fontWeight: "600",
-                }}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
+            />
+          </View>
+        )}
       </View>
     </SafeAreaView>
   );

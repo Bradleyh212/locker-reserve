@@ -1,7 +1,46 @@
-export type Locker = { id: string; code: string; location: string };
-export type Slot = { start: number; hours: number };
+import { holdRemaining } from "./live-checkout-state.ts";
+import { physicalId, stagingCheckout, type Snapshot } from "./live-hold-contract.ts";
+
+export type Locker = { id: string; code: string; location: string; displayName?: string | null; available?: boolean };
+export type Slot = {
+  start: number;
+  hours: number;
+  immediate?: boolean;
+};
 export type Booking = Slot & { id: string; locker: Locker };
 export type Mode = "demo" | "live";
+
+export const testLockerId =
+  process.env.EXPO_PUBLIC_TEST_LOCKER_ID ?? "";
+
+export const testLockerLocation =
+  "Physical ESP32 bench test";
+
+function legacyCustomerDiscoverable(locker: Locker) {
+  return locker.id !== physicalId &&
+    !/^(?:TEST|VERIFY|VERIFICATION|STAGING|SIM|PAYMENT[- _]VERIFICATION)(?:[- _]|$)/i.test(locker.code.trim());
+}
+
+export function lockerDisplayCode(locker: Pick<Locker, "code" | "displayName">) {
+  return locker.displayName ?? locker.code;
+}
+export function ownedPendingHold(receipt: Snapshot, slot: Slot, observedAt: number, now: number) {
+  return receipt.status === "HOLD" && holdRemaining(receipt, observedAt, now) > 0 &&
+    Date.parse(receipt.startTime) < slot.start + slot.hours * hour &&
+    Date.parse(receipt.endTime) > slot.start;
+}
+export function availabilityState(id: string, rows: Locker[], known: boolean, owned?: Snapshot) {
+  if (!known) return "unknown";
+  if (owned?.lockerId === id) return "owned";
+  const flag = rows.find((locker) => locker.id === id)?.available;
+  return flag === true ? "available" : flag === false ? "unavailable" : "unknown";
+}
+export const availabilityColor = {
+  available: "#16865D", unavailable: "#8F001A", owned: "#946000", unknown: "#6B7280",
+};
+export const availabilityLabel = {
+  available: "Available", unavailable: "Unavailable", owned: "Your pending hold", unknown: "Availability unknown",
+};
 export const hour = 3_600_000;
 export const demoRate = 2;
 export const catalog: Locker[] = [
@@ -11,25 +50,35 @@ export const catalog: Locker[] = [
   { id: "st-102", code: "S-102", location: "STEM Complex" },
 ];
 export function firstStart(now = Date.now()) {
-  const next = new Date(now);
-  next.setMinutes(0, 0, 0);
-  next.setHours(next.getHours() + 1);
-  return next.getTime();
+  const interval = hour / 4;
+  return (Math.floor(now / interval) + 1) * interval;
 }
+export function resolveSlot(slot: Slot, now = Date.now()): Slot {
+  return {
+    start: slot.immediate ? now : slot.start,
+    hours: slot.hours,
+  };
+}
+
 export function overlaps(a: Slot, b: Slot) {
   return (
     a.start < b.start + b.hours * hour && b.start < a.start + a.hours * hour
   );
 }
-export function available(slot: Slot, bookings: Booking[]) {
+export function available(
+  slot: Slot,
+  bookings: Booking[],
+  now = Date.now(),
+) {
+  const requested = resolveSlot(slot, now);
   return catalog.filter(
-    (l) => !bookings.some((b) => b.locker.id === l.id && overlaps(slot, b)),
+    (l) => !bookings.some((b) => b.locker.id === l.id && overlaps(requested, b)),
   );
 }
 export function validSlot(slot: Slot, now = Date.now()) {
   return (
     Number.isFinite(slot.start) &&
-    slot.start > now &&
+    (slot.immediate === true || slot.start > now) &&
     [1, 2, 4].includes(slot.hours)
   );
 }
@@ -59,6 +108,9 @@ export function restoreBookings(text: string | null): Booking[] {
   return values;
 }
 export function availabilityUrl(base: string, slot: Slot) {
+  if (slot.immediate) {
+    throw Error("Immediate reservations are demo-only.");
+  }
   let url: URL;
   try {
     url = new URL(base);
@@ -92,10 +144,19 @@ export async function readAvailability(
   slot: Slot,
   signal: AbortSignal,
   request = fetch,
-): Promise<Locker[]> {
-  const response = await request(availabilityUrl(base, slot), {
+  prototypeInvite?: string,
+): Promise<{ rows: Locker[]; complete: boolean; prototypeVisibilityMs?: number }> {
+  const url = new URL(availabilityUrl(base, slot));
+
+  const scoped = prototypeInvite && stagingCheckout(base, "native");
+  const response = await request(url.toString(), {
     method: "GET",
     credentials: "omit",
+    headers: {
+      Accept: "application/vnd.lockerreserve.availability.v2+json",
+      ...(scoped ? { Authorization: `LockerPrototype ${prototypeInvite}` } : {}),
+    },
+    redirect: "error",
     signal,
   });
   if (!response.ok)
@@ -104,10 +165,23 @@ export async function readAvailability(
         ? "This network is outside the staging allowlist."
         : "Availability is temporarily unavailable.",
     );
-  const rows: unknown = await response.json();
-  if (!Array.isArray(rows) || !rows.every(isLocker))
+  const data = await response.json();
+  const legacy = Array.isArray(data);
+  const rows: unknown = legacy ? data : data?.version === 2 ? data.lockers : undefined;
+  if (!Array.isArray(rows) || !rows.every(isLocker) || rows.some((row) =>
+    (legacy ? row.available !== undefined : typeof row.available !== "boolean") ||
+    (row.displayName != null && typeof row.displayName !== "string")))
     throw Error("The availability response was unexpected.");
-  return rows.map(({ id, code, location }) => ({ id, code, location }));
+  const prototypeVisibilityMs = data?.prototypeVisibilityMs;
+  return {
+    complete: !legacy,
+    ...(scoped && !legacy && Number.isSafeInteger(prototypeVisibilityMs) && prototypeVisibilityMs > 0
+      ? { prototypeVisibilityMs } : {}),
+    rows: (legacy ? rows.filter(legacyCustomerDiscoverable) : rows).map(({ id, code, location, displayName, available }) => ({
+      id, code, location, ...(displayName != null ? { displayName } : {}),
+      available: legacy || available,
+    })),
+  };
 }
 export const dateLabel = (ms: number) =>
   new Date(ms).toLocaleDateString(undefined, {
@@ -120,3 +194,9 @@ export const timeLabel = (ms: number) =>
     hour: "numeric",
     minute: "2-digit",
   });
+
+export function reservationStatus(slot: Slot, now = Date.now()) {
+  if (now < slot.start) return "upcoming";
+  if (now >= slot.start + slot.hours * hour) return "expired";
+  return "active";
+}

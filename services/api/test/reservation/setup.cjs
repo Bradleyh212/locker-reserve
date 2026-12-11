@@ -6,8 +6,10 @@ Object.assign(process.env, {
   STRIPE_SECRET_KEY: 'sk_test_reservation_e2e_not_a_real_key',
   STRIPE_WEBHOOK_SECRET: 'whsec_reservation_e2e_fixture',
   DEVICE_MAX_PULSE_MS: '5000',
+  // Prisma may load the local dotenv file after Jest setup. Pin the fixture mode.
+  DEVICE_BENCH_SHORT_COOLDOWN: '0',
 });
-delete process.env.DEVICE_BENCH_SHORT_COOLDOWN;
+delete process.env.ADMIN_UNLOCK_COOLDOWN_MS;
 delete process.env.DEVICE_TLS_KEY;
 delete process.env.DEVICE_TLS_CERT;
 // Defense in depth: an accidentally unmocked Stripe request must fail locally.

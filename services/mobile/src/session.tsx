@@ -11,19 +11,35 @@ import {
   available,
   firstStart,
   restoreBookings,
+  resolveSlot,
   validSlot,
   type Booking,
   type Locker,
   type Mode,
   type Slot,
 } from "./model";
+import { useLiveAvailability } from "./live-availability";
 const key = "lockerreserve.demo.bookings.v1";
 function useStore() {
-  const [mode, setMode] = useState<Mode>("demo");
+  const [mode, setMode] = useState<Mode>(
+    process.env.EXPO_PUBLIC_API_BASE_URL &&
+    process.env.EXPO_PUBLIC_TEST_LOCKER_ID
+      ? "live"
+      : "demo"
+  );
+  const [discovery, setDiscovery] = useState<{
+    list: boolean;
+    revision: number;
+    target?: { locker: Locker; mode: Mode };
+  }>({
+    list: false,
+    revision: 0,
+  });
   const [slot, setSlot] = useState<Slot>(() => ({
     start: firstStart(),
     hours: 2,
   }));
+  const liveAvailability = useLiveAvailability(mode, slot);
   const [selected, select] = useState<Locker | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [ready, setReady] = useState(false);
@@ -52,19 +68,22 @@ function useStore() {
     };
   }, [attempt]);
   async function confirm() {
+    const now = Date.now();
+    const requested = resolveSlot(slot, now);
     if (
       mode !== "demo" ||
       !ready ||
       !selected ||
-      !validSlot(slot) ||
+      !validSlot(slot, now) ||
+      !!error ||
       saving.current ||
-      !available(slot, bookings).some((l) => l.id === selected.id)
+      !available(requested, bookings, now).some((l) => l.id === selected.id)
     )
-      throw Error("Choose an available demo locker and a future time.");
+      throw Error("This locker or reservation window is no longer available.");
     saving.current = true;
     try {
       const booking = {
-        ...slot,
+        ...requested,
         id: "preview-" + Date.now().toString(36),
         locker: selected,
       };
@@ -78,15 +97,34 @@ function useStore() {
     }
   }
   return {
+    liveAvailability,
+    discovery,
+    setDiscoveryList: (list: boolean) =>
+      setDiscovery((current) => ({ ...current, list, target: undefined })),
+    openDiscovery: (list: boolean, locker?: Locker) =>
+      setDiscovery((current) => ({
+        list,
+        revision: current.revision + 1,
+        target: locker ? { locker, mode } : undefined,
+      })),
     mode,
     changeMode: (value: Mode) => {
       select(null);
+      liveAvailability.refresh();
+      if (value === "live") {
+        setSlot((current) => current.immediate
+          ? { start: firstStart(), hours: current.hours }
+          : current);
+      }
       setMode(value);
     },
     slot,
     changeSlot: (value: Slot) => {
       select(null);
-      setSlot(value);
+      liveAvailability.refresh();
+      setSlot(mode === "live" && value.immediate
+        ? { start: firstStart(), hours: value.hours }
+        : value);
     },
     selected,
     select,
