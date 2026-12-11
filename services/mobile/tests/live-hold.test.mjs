@@ -58,3 +58,38 @@ test("owned transport rejects redirects before resending the bearer proof", asyn
     throw Error("redirect denied");
   }), /redirect denied/);
 });
+
+
+test("recovers valid archive entries on either side of a corrupt receipt", async () => {
+  const { readReceiptArchive } = await import("../src/live-hold-contract.ts");
+  const ids = [1, 2, 3].map(n => `11111111-1111-4111-8111-${String(n).padStart(12, "0")}`);
+  const [first, bad, older] = ids;
+  const terms = { lockerId: physicalId, startTime: "2030-01-01T10:00:00Z", endTime: "2030-01-01T11:00:00Z" };
+  const token = "A".repeat(43);
+  const rows = {
+    [first]: { id: first, draft: { terms, token, key: first }, previous: bad },
+    [bad]: { id: bad, draft: {}, previous: older },
+    [older]: { id: older, draft: { terms, token, key: older }, previous: null },
+  };
+  const load = async key => JSON.stringify(rows[key]);
+  const { entries, incomplete } = await readReceiptArchive(first, load);
+  assert.equal(incomplete, true);
+  assert.deepEqual(entries.map(entry => entry.id), [first, older]);
+  const stopped = await readReceiptArchive(first, key => {
+    assert.equal(key, first);
+    return load(key);
+  }, first);
+  assert.equal(stopped.incomplete, false);
+  assert.equal(stopped.entries.length, 1);
+});
+
+test("a staging invite rides in the redacted authorization header on creation only", async () => {
+  const invite = "B".repeat(43);
+  for (const operation of ["create", "recover"]) {
+    await holdRequest(stagingBase, draft, operation, undefined, async (_url, init) => {
+      assert.equal(init.headers.Authorization, operation === "create"
+        ? `LockerPrototype ${draft.token}.${invite}` : `Bearer ${draft.token}`);
+      return Response.json(snapshot);
+    }, invite);
+  }
+});

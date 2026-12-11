@@ -36,6 +36,7 @@ async function setup(page: Page, blocked = false) {
     records: new Map<string, { token: string; r: Receipt }>(),
     now: Date.now(),
     unlockPosts: [] as string[],
+    includeAuthorizationDeadline: true,
     command: null as null | {
       commandId: string;
       status: string;
@@ -158,24 +159,31 @@ async function setup(page: Page, blocked = false) {
         );
         if (!saved || saved.token !== token)
           return route.fulfill({ status: 404, json: {} });
-        if (p.endsWith("/access"))
+        if (p.endsWith("/access")) {
+          const end = Date.parse(saved.r.endTime);
+          const eligible = saved.r.status === "CONFIRMED" &&
+            saved.r.paymentState === "SUCCEEDED" && Date.parse(saved.r.startTime) <= state.now && state.now < end;
+          const deadline = Math.min(state.now + 5000, end - 200);
+          const available = eligible && !state.command && deadline > state.now;
           return route.fulfill({
             json: {
               paymentState: saved.r.paymentState,
               serverNow: new Date(state.now).toISOString(),
-              available:
-                saved.r.status === "CONFIRMED" &&
-                saved.r.paymentState === "SUCCEEDED" &&
-                !state.command,
-              code: state.command ? "LOCKER_UNAVAILABLE" : "READY",
+              available,
+              code: available ? "READY" : eligible ? "LOCKER_UNAVAILABLE" : "RESERVATION_INELIGIBLE",
+              ...(state.includeAuthorizationDeadline ? {
+                authorizationValidUntil: available ? new Date(deadline).toISOString() : null,
+              } : {}),
               commands: state.command ? [state.command] : [],
-              door: {
+              door: eligible ? {
                 state: "CLOSED",
                 fresh: true,
                 observedAt: new Date(state.now).toISOString(),
-              },
+                expiresAt: new Date(state.now + 15000).toISOString(),
+              } : null,
             },
           });
+        }
         if (p.endsWith("/unlock-requests")) {
           if (request.method() === "GET")
             return route.fulfill({
@@ -527,6 +535,12 @@ test("completes canonical booking and mocked checkout into the same recovered di
   await page.getByRole("button", { name: "Check unlock status" }).click();
   await expect(unlock).toBeDisabled();
   state.now = Date.parse(saved.r.startTime) + 1000;
+  state.includeAuthorizationDeadline = false;
+  await page.getByRole("button", { name: "Check unlock status" }).click();
+  await expect(page.getByText("CLOSED", { exact: true })).toBeVisible();
+  await expect(unlock).toBeDisabled();
+  expect(state.unlockPosts).toHaveLength(0);
+  state.includeAuthorizationDeadline = true;
   await page.getByRole("button", { name: "Check unlock status" }).click();
   await expect(unlock).toBeEnabled();
   expect(state.unlockPosts).toHaveLength(0);

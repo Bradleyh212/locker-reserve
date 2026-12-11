@@ -16,12 +16,8 @@ export const testLockerId =
 export const testLockerLocation =
   "Physical ESP32 bench test";
 
-type DiscoveryConfig = { development: boolean; platform: string; base: string; lockerId: string };
-export function customerDiscoverable(locker: Locker, config?: DiscoveryConfig) {
-  if (locker.id === physicalId) {
-    return config?.lockerId === physicalId && config.development && stagingCheckout(config.base, config.platform);
-  }
-  return locker.id !== (config?.lockerId ?? testLockerId) &&
+function legacyCustomerDiscoverable(locker: Locker) {
+  return locker.id !== physicalId &&
     !/^(?:TEST|VERIFY|VERIFICATION|STAGING|SIM|PAYMENT[- _]VERIFICATION)(?:[- _]|$)/i.test(locker.code.trim());
 }
 
@@ -148,14 +144,19 @@ export async function readAvailability(
   slot: Slot,
   signal: AbortSignal,
   request = fetch,
-
-): Promise<{ rows: Locker[]; complete: boolean }> {
+  prototypeInvite?: string,
+): Promise<{ rows: Locker[]; complete: boolean; prototypeVisibilityMs?: number }> {
   const url = new URL(availabilityUrl(base, slot));
 
+  const scoped = prototypeInvite && stagingCheckout(base, "native");
   const response = await request(url.toString(), {
     method: "GET",
     credentials: "omit",
-    headers: { Accept: "application/vnd.lockerreserve.availability.v2+json" },
+    headers: {
+      Accept: "application/vnd.lockerreserve.availability.v2+json",
+      ...(scoped ? { Authorization: `LockerPrototype ${prototypeInvite}` } : {}),
+    },
+    redirect: "error",
     signal,
   });
   if (!response.ok)
@@ -171,10 +172,16 @@ export async function readAvailability(
     (legacy ? row.available !== undefined : typeof row.available !== "boolean") ||
     (row.displayName != null && typeof row.displayName !== "string")))
     throw Error("The availability response was unexpected.");
-  return { complete: !legacy, rows: rows.map(({ id, code, location, displayName, available }) => ({
-    id, code, location, ...(displayName != null ? { displayName } : {}),
-    available: legacy || available,
-  })) };
+  const prototypeVisibilityMs = data?.prototypeVisibilityMs;
+  return {
+    complete: !legacy,
+    ...(scoped && !legacy && Number.isSafeInteger(prototypeVisibilityMs) && prototypeVisibilityMs > 0
+      ? { prototypeVisibilityMs } : {}),
+    rows: (legacy ? rows.filter(legacyCustomerDiscoverable) : rows).map(({ id, code, location, displayName, available }) => ({
+      id, code, location, ...(displayName != null ? { displayName } : {}),
+      available: legacy || available,
+    })),
+  };
 }
 export const dateLabel = (ms: number) =>
   new Date(ms).toLocaleDateString(undefined, {

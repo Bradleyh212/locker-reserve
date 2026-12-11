@@ -69,7 +69,7 @@ check(request('/payments/webhook', 'POST', payload+b' ', headers, api=True)[0] =
 check(request('/payments/webhook','POST',payload,api=True)[0] == 400, 'Unsigned webhook rejected')
 # Only fixture DB, through a project-gated local wrapper. No provider request or payment intent.
 root = Path(__file__).resolve().parents[2]
-subprocess.run(['sh',str(root/'scripts/staging/compose.sh'),'exec','-T','db','psql','-U','locker','-d','locker_staging','-v','ON_ERROR_STOP=1','-c', '''INSERT INTO "Locker" (id,code,location,"updatedAt") VALUES ('staging-fixture-locker','STAGING-FIXTURE','Simulation only',NOW()) ON CONFLICT DO NOTHING;'''],check=True,stdout=subprocess.DEVNULL)
+subprocess.run(['sh',str(root/'scripts/staging/compose.sh'),'exec','-T','db','psql','-U','locker','-d','locker_staging','-v','ON_ERROR_STOP=1','-c', '''INSERT INTO "Locker" (id,code,location,"updatedAt","mapPublished",latitude,longitude) VALUES ('staging-fixture-locker','FIXTURE-SMOKE','Simulation only',NOW(),TRUE,0,0) ON CONFLICT DO NOTHING;'''],check=True,stdout=subprocess.DEVNULL)
 proof = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
 key = str(uuid.uuid4())
 owned = {'Authorization':'Bearer '+proof,'Idempotency-Key':key,'X-Forwarded-Proto':'http'}
@@ -91,8 +91,8 @@ device_token = 'staging-simulated-token-' + uuid.uuid4().hex
 fixture_sql = """
 UPDATE "Reservation" SET status='CONFIRMED', "startTime"=NOW()-INTERVAL '1 minute' WHERE id=:'reservation_id';
 UPDATE "CustomerReservationAccess" SET "paymentIntentId"='pi_staging_fixture', "paidAt"=NOW(), "paymentState"='SUCCEEDED' WHERE "reservationId"=:'reservation_id';
-INSERT INTO "LockerDevice" (id,"lockerId","tokenHash",enabled,"lastSeen","doorObservedAt","doorState","outputState","actuationEnabled","maxPulseMs")
-VALUES ('staging-simulated-device','staging-fixture-locker',:'token_hash',true,NOW(),NOW(),'CLOSED','INACTIVE',true,5000);
+INSERT INTO "LockerDevice" (id,"lockerId","tokenHash",enabled,"lastSeen","doorObservedAt","outputObservedAt","doorState","outputState","actuationEnabled","maxPulseMs")
+VALUES ('staging-simulated-device','staging-fixture-locker',:'token_hash',true,NOW(),NOW(),NOW(),'CLOSED','INACTIVE',true,5000);
 """
 def fixture_db(sql, *variables):
     return subprocess.run(['sh',str(root/'scripts/staging/compose.sh'),'exec','-T','db','psql','-U','locker','-d','locker_staging','-v','ON_ERROR_STOP=1', *variables], input=sql, check=True, capture_output=True, text=True).stdout
@@ -103,6 +103,9 @@ check(request(path+'/access', headers={'Authorization':'Bearer '+'B'*43})[0] == 
 status, _, data = request(path+'/access',headers=owned)
 access = json.loads(data)
 check(status == 200 and access['paymentState']=='SUCCEEDED' and not access['available'], 'Paid customer digital key reads through HTTPS but staging is unavailable for pulses')
+check('authorizationValidUntil' in access and access['authorizationValidUntil'] is None
+      and access['door']['fresh'] and access['door']['expiresAt'],
+      'Read-only staging returns door expiry without an unlock authorization deadline')
 check(request(path+'/unlock-requests','POST',{}, {**owned,'Idempotency-Key':str(uuid.uuid4())})[0] == 403, 'Customer unlock denied for an otherwise eligible paid reservation')
 admin = {'Cookie':cookie.split(';')[0]}
 route = '/api/v1/admin/devices/staging-simulated-device/unlock-requests'

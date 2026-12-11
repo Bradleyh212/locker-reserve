@@ -107,6 +107,7 @@ export function NativeCampusMap({
   const insets = useSafeAreaInsets();
   const { mode, changeMode, liveAvailability } = useSession();
   const physicalLocker = liveAvailability.rows.find((locker) => locker.id === testLockerId);
+  const showPrototype = privateMap && (!!physicalLocker || liveAvailability.prototypeVisible);
   const physicalState = availabilityState(testLockerId, liveAvailability.rows, liveAvailability.known, liveAvailability.owned);
   const physicalName = physicalLocker ? lockerDisplayCode(physicalLocker) : "Private prototype locker";
   const map = useRef<MapView>(null);
@@ -139,7 +140,7 @@ export function NativeCampusMap({
     let alive = true;
     const points = [
       ...(showDemo ? places.map(p => ({ ...p, physical: false })) : []),
-      ...(privateMap && home ? [{
+      ...(showPrototype && home ? [{
         name: testLockerLocation, coordinate: home, physical: true,
       }] : []),
     ];
@@ -161,7 +162,7 @@ export function NativeCampusMap({
     }
     void project(0);
     return () => { alive = false; if (retry !== undefined) clearTimeout(retry); };
-  }, [active, mapReady, moving, cameraRevision, home, showDemo]);
+  }, [active, mapReady, moving, cameraRevision, home, showDemo, showPrototype]);
 
   const visiblePins = active && mapReady && !moving &&
     projection?.revision === cameraRevision && projection.home === home &&
@@ -317,7 +318,7 @@ export function NativeCampusMap({
   }
 
   function selectHome() {
-    if (!testLockerId) {
+    if (!showPrototype) {
       Alert.alert("Private test locker", "Backend connection pending.");
       return;
     }
@@ -335,7 +336,7 @@ export function NativeCampusMap({
   }
 
   async function saveHome() {
-    if (!privateMap || !granted || saving) return;
+    if (!showPrototype || !granted || saving) return;
     setSaving(true);
 
     try {
@@ -493,7 +494,7 @@ export function NativeCampusMap({
       </MapView>
 
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { overflow: "hidden" }]}>
-        {visiblePins.map(pin => (
+        {visiblePins.filter(pin => !pin.physical || showPrototype).map(pin => (
           <Pressable
             key={pin.physical ? "physical" : pin.name}
             accessibilityRole="button"
@@ -547,7 +548,7 @@ export function NativeCampusMap({
           <GraduationCap size={22} color="#8F001A" />
         </Pressable>
 
-        {privateMap && homeReady && granted && (
+        {showPrototype && homeReady && granted && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Set private test locker location"

@@ -1,4 +1,4 @@
-import { isFresh } from '../devices/device-health';
+import { freshnessMs, isFresh } from '../devices/device-health';
 import {
   BadRequestException,
   ConflictException,
@@ -81,65 +81,53 @@ export class CustomerAccessService {
       });
       const base = {
         paymentState: r.access!.paymentState,
-        serverNow: new Date(),
         commands: commands.map(customerStatus),
-        door: null as null | {
-          state: string;
-          observedAt: Date | null;
-          fresh: boolean;
-        },
       };
       if (!eligible(r, Date.now()))
-        return { ...base, available: false, code: 'RESERVATION_INELIGIBLE' };
+        return { ...base, serverNow: new Date(), authorizationValidUntil: null,
+          door: null, available: false, code: 'RESERVATION_INELIGIBLE' };
+
+      let pulseMs = 0;
+      let failure: HttpException | undefined;
       try {
         const target = await this.target(tx, r);
-        await this.devices.checkPulse(
-          tx,
-          target.id,
-          target.pulse,
-          target.scope,
-        );
-        const d = await tx.lockerDevice.findUniqueOrThrow({
-          where: { id: target.id },
-        });
-        return {
-          ...base,
-          available: true,
-          code: 'READY',
-          ...(target.pulse.pulseMs === HARD_MAX_PULSE_MS && process.env.OTA_ENABLED === 'false'
-            ? { unlockMode: 'PHYSICAL' } : {}),
-          door: {
-            state: d.doorState,
-            observedAt: d.doorObservedAt,
-            fresh: isFresh(d.lastSeen) && isFresh(d.doorObservedAt ?? d.lastSeen),
-          },
-        };
+        await this.devices.checkPulse(tx, target.id, target.pulse, target.scope);
+        pulseMs = target.pulse.pulseMs;
       } catch (error) {
         if (!(error instanceof HttpException)) throw error;
-        const d = await tx.lockerDevice.findUnique({
-          where: { lockerId: r.lockerId },
-        });
-        const fresh = !!d && isFresh(d.lastSeen) && isFresh(d.doorObservedAt ?? d.lastSeen);
-        const detail = error.getResponse();
-        return {
-          ...base,
-          available: false,
-          code:
-            typeof detail === 'object' && 'retryAt' in detail
-              ? 'COOLDOWN'
-              : 'LOCKER_UNAVAILABLE',
-          ...(typeof detail === 'object' && 'retryAt' in detail
-            ? { retryAt: detail.retryAt }
-            : {}),
-          door: d
-            ? {
-                state: fresh ? d.doorState : 'UNKNOWN',
-                observedAt: d.doorObservedAt,
-                fresh,
-              }
-            : null,
-        };
+        failure = error;
       }
+      const d = await tx.lockerDevice.findUnique({ where: { lockerId: r.lockerId } });
+      const now = Date.now();
+      const seen = d?.lastSeen ?? null;
+      const doorStamp = d?.doorObservedAt ?? seen;
+      const outputStamp = d?.outputObservedAt ?? seen;
+      const doorFresh = isFresh(seen, now) && isFresh(doorStamp, now);
+      const freshness = freshnessMs();
+      const doorExpiry = doorFresh ? Math.min(seen!.getTime(), doorStamp!.getTime()) + freshness : 0;
+      const physical = pulseMs === HARD_MAX_PULSE_MS && process.env.OTA_ENABLED === 'false';
+      const authorizationExpiry = pulseMs && doorFresh && isFresh(outputStamp, now)
+        ? Math.min(doorExpiry, outputStamp!.getTime() + freshness, r.endTime.getTime() - pulseMs,
+            now + 5000, physical ? Number(process.env.CUSTOMER_PILOT_UNTIL_MS) - pulseMs : Infinity)
+        : 0;
+      const available = authorizationExpiry > now && eligible(r, now);
+      const detail = failure?.getResponse();
+      const cooldown = typeof detail === 'object' && 'retryAt' in detail;
+      return {
+        ...base,
+        serverNow: new Date(now),
+        authorizationValidUntil: available ? new Date(authorizationExpiry) : null,
+        available,
+        code: available ? 'READY' : cooldown ? 'COOLDOWN' : 'LOCKER_UNAVAILABLE',
+        ...(available && physical ? { unlockMode: 'PHYSICAL' } : {}),
+        ...(cooldown ? { retryAt: detail.retryAt } : {}),
+        door: d ? {
+          state: doorFresh ? d.doorState : 'UNKNOWN',
+          observedAt: doorStamp,
+          expiresAt: doorFresh ? new Date(doorExpiry) : null,
+          fresh: doorFresh,
+        } : null,
+      };
     });
   }
 

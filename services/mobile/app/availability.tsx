@@ -19,7 +19,6 @@ import {
   timeLabel,
   validSlot,
 } from "../src/model";
-import { visibleInDiscovery } from "../src/live-availability";
 import { useSession } from "../src/session";
 
 import { Button, c, Copy, Page, s } from "../src/ui";
@@ -42,7 +41,7 @@ export default function Availability() {
   const loading = demo ? !ready : liveAvailability.loading;
   const stateFor = (id: string) => demo ? "available" : availabilityState(id, rows, known, owned);
   const filtered = rows.filter((l) =>
-    (demo || visibleInDiscovery(l) || l.id === owned?.lockerId) && (l.location + " " + lockerDisplayCode(l))
+    (l.location + " " + lockerDisplayCode(l))
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );

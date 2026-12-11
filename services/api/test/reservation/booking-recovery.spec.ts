@@ -109,8 +109,14 @@ it('sets no-store and refuses forwarded HTTPS claims on an untrusted production 
   const prior = process.env.NODE_ENV;
   process.env.NODE_ENV = 'production';
   try {
-    await recovery(token, key).set('X-Forwarded-Proto', 'https').expect(403);
+    h.setTrustedProxy('192.0.2.42');
+    const denied = await recovery(token, key)
+      .set('X-Forwarded-Proto', 'https')
+      .set('X-Forwarded-For', '192.0.2.42')
+      .expect(403);
+    expect(denied.body.message).toBe('HTTPS is required for reservation credentials');
   } finally {
+    h.setTrustedProxy();
     process.env.NODE_ENV = prior;
   }
 });

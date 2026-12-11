@@ -11,10 +11,11 @@ import { UpdateLockerDto } from './dto/update-locker.dto'
 import { CheckAvailabilityDto } from './dto/check-availability.dto'
 import { RedisCacheService } from '../cache/redis-cache.service'
 import { mapLocation } from './map-location'
+import { inventoryWhere, type InventoryScope } from './inventory-visibility'
 
 const LOCKERS_LIST_CACHE_KEY = 'lockers:list:v2'
 const LOCKERS_LIST_CACHE_TTL_SECONDS = 60
-const LOCKERS_AVAILABILITY_CACHE_KEY_PREFIX = 'lockers:availability:v2'
+const LOCKERS_AVAILABILITY_CACHE_KEY_PREFIX = 'lockers:availability:v3'
 const LOCKERS_AVAILABILITY_CACHE_TTL_SECONDS = 30
 
 @Injectable()
@@ -101,15 +102,15 @@ export class LockersService {
 		}
 	}
 
-	async discover() {
+	async discover(scope: InventoryScope = 'public') {
 		return this.prisma.locker.findMany({
-			where: { isActive: true, mapPublished: true, latitude: { not: null }, longitude: { not: null } },
+			where: { isActive: true, AND: inventoryWhere(scope), latitude: { not: null }, longitude: { not: null } },
 			select: { id: true, code: true, displayName: true, location: true, latitude: true, longitude: true },
 			orderBy: { code: 'asc' },
 		})
 	}
 
-	async checkAvailability(dto: CheckAvailabilityDto) {
+	async checkAvailability(dto: CheckAvailabilityDto, scope: InventoryScope = 'public', expanded = false) {
 		const start = new Date(dto.startTime)
 		const end = new Date(dto.endTime)
 
@@ -121,42 +122,30 @@ export class LockersService {
 			throw new BadRequestException('endTime must be after startTime')
 		}
 
-		if (dto.includeUnavailable === 'true') return this.liveAvailability(dto, start, end)
+		if (expanded) return this.liveAvailability(dto, start, end, scope)
 		const cacheKey = this.availabilityCacheKey(dto, start, end)
-		const cached = await this.cache.get<Pick<Locker, 'id' | 'code' | 'displayName' | 'location' | 'isActive' | 'createdAt' | 'updatedAt'>[]>(cacheKey)
-
-		if (cached !== null) {
-			return cached.map(({ id, code, displayName, location, isActive, createdAt, updatedAt }) => ({ id, code, displayName, location, isActive, createdAt, updatedAt }))
+		let unavailableLockerIds = await this.cache.get<string[]>(cacheKey)
+		if (unavailableLockerIds === null) {
+			const unavailable = await this.prisma.reservation.findMany({
+				where: {
+					startTime: { lt: end },
+					endTime: { gt: start },
+					OR: [
+						{ status: ReservationStatus.CONFIRMED },
+						{ status: ReservationStatus.HOLD, expiresAt: { gt: new Date() } },
+					],
+				},
+				select: { lockerId: true },
+			})
+			unavailableLockerIds = unavailable.map(({ lockerId }) => lockerId)
+			await this.cache.set(cacheKey, unavailableLockerIds, LOCKERS_AVAILABILITY_CACHE_TTL_SECONDS)
 		}
 
-		const now = new Date()
-
-		const unavailableReservations = await this.prisma.reservation.findMany({
-			where: {
-				AND: [
-					{
-						OR: [
-							{ status: ReservationStatus.CONFIRMED },
-							{
-								status: ReservationStatus.HOLD,
-								expiresAt: { gt: now },
-							},
-						],
-					},
-					{ startTime: { lt: end } },
-					{ endTime: { gt: start } },
-				],
-			},
-			select: {
-				lockerId: true,
-			},
-		})
-
-		const unavailableLockerIds = unavailableReservations.map((r) => r.lockerId)
-
+		// Resolve visibility from current inventory on every request, even on a cache hit.
 		const lockers = await this.prisma.locker.findMany({
 			where: {
 				isActive: true,
+				AND: inventoryWhere(scope),
 				...(dto.location ? { location: dto.location } : {}),
 				id: {
 					notIn: unavailableLockerIds,
@@ -167,12 +156,6 @@ export class LockersService {
 				code: 'asc',
 			},
 		})
-
-		await this.cache.set(
-			cacheKey,
-			lockers,
-			LOCKERS_AVAILABILITY_CACHE_TTL_SECONDS,
-		)
 
 		return lockers
 	}
@@ -190,10 +173,11 @@ export class LockersService {
 		)}`
 	}
 
-	private async liveAvailability(dto: CheckAvailabilityDto, start: Date, end: Date) {
+	private async liveAvailability(dto: CheckAvailabilityDto, start: Date, end: Date, scope: InventoryScope) {
 		const [lockers] = await this.prisma.$transaction([this.prisma.locker.findMany({
 			where: {
 				isActive: true,
+				AND: inventoryWhere(scope),
 				...(dto.location ? { location: dto.location } : {}),
 			},
 			select: {

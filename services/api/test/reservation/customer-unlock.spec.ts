@@ -1,4 +1,4 @@
-import { randomUUID, randomBytes } from 'node:crypto';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { RedisCacheService } from '../../src/cache/redis-cache.service';
 import { physicalPilotLockerId } from '../../src/customer/access-policy';
 import { Harness } from './harness';
@@ -29,13 +29,15 @@ async function book(
   start = h.now,
   end = start + 3600000,
   lockerId = h.lockerId,
+  prototypeInvite?: string,
 ): Promise<Booking> {
   const accessToken = randomBytes(32).toString('base64url'),
     creationKey = randomUUID();
   const res = await h
     .http()
     .post('/public/reservations/hold')
-    .set('Authorization', 'Bearer ' + accessToken)
+    .set(prototypeInvite ? { 'X-Forwarded-Proto': 'https' } : {})
+    .set('Authorization', prototypeInvite ? `LockerPrototype ${accessToken}.${prototypeInvite}` : `Bearer ${accessToken}`)
     .set('Idempotency-Key', creationKey)
     .send({
       lockerId,
@@ -186,6 +188,30 @@ it('conceals other reservations and commands, rejects missing credentials, and a
   await status(b, randomUUID()).expect(404);
 });
 
+it('returns independent door expiry and an earlier output authorization bound', async () => {
+  const b = await book();
+  await pay(b);
+  await h.db.lockerDevice.update({ where: { id: h.deviceId }, data: {
+    lastSeen: new Date(h.now - 1000),
+    doorObservedAt: new Date(h.now - 12000),
+    outputObservedAt: new Date(h.now - 14000),
+  } });
+  const first = (await ready(b).expect(200)).body;
+  expect(first).toMatchObject({
+    available: true,
+    authorizationValidUntil: new Date(h.now + 1000).toISOString(),
+    door: { state: 'CLOSED', fresh: true, expiresAt: new Date(h.now + 3000).toISOString() },
+  });
+  h.advance(1000);
+  expect((await ready(b).expect(200)).body).toMatchObject({
+    available: false, authorizationValidUntil: null, door: { state: 'CLOSED', fresh: true },
+  });
+  h.advance(2000);
+  expect((await ready(b).expect(200)).body).toMatchObject({
+    available: false, authorizationValidUntil: null, door: { state: 'UNKNOWN', fresh: false, expiresAt: null },
+  });
+});
+
 it.each(['manual confirmation', 'unpaid', 'cancelled', 'expired'] as const)(
   'denies a reservation that is %s',
   async (mode) => {
@@ -256,7 +282,12 @@ it.each([false, true])('uses the server-owned 5000 ms pulse (delivery too late: 
     expect(await h.db.deviceCommand.count()).toBe(0);
 
     await h.reset(physicalPilotLockerId);
-    const b = await book();
+    const invite = 'C'.repeat(43);
+    process.env.STAGING_CONFIG_FILE = 'fixture';
+    process.env.STAGING_PROTOTYPE_INVITE_SHA256 = createHash('sha256').update(invite).digest('hex');
+    process.env.STAGING_PROTOTYPE_INVITE_UNTIL = new Date(h.now + 600000).toISOString();
+    h.setTrustedProxy('127.0.0.1');
+    const b = await book(h.now, h.now + 3600000, h.lockerId, invite);
     await unlock(b).expect(403);
     await pay(b);
     h.advance(3594000);
@@ -287,6 +318,10 @@ it.each([false, true])('uses the server-owned 5000 ms pulse (delivery too late: 
       expect((await status(b, accepted.body.commandId).expect(200)).body.status).toBe('OUTPUT_PULSE_COMPLETED');
     }
   } finally {
+    h.setTrustedProxy();
+    delete process.env.STAGING_CONFIG_FILE;
+    delete process.env.STAGING_PROTOTYPE_INVITE_SHA256;
+    delete process.env.STAGING_PROTOTYPE_INVITE_UNTIL;
     delete process.env.CUSTOMER_PILOT_LOCKER_ID;
     delete process.env.CUSTOMER_PILOT_UNTIL_MS;
     if (previousControl === undefined) delete process.env.OTA_WINDOW_CONTROL;
@@ -547,7 +582,7 @@ it('suppresses delivery when the reservation moves to a different locker', async
   await pay(b);
   await unlock(b).expect(202);
   const other = await h.db.locker.create({
-    data: { code: 'E2E-other', location: 'test' },
+    data: { mapPublished: true, latitude: 0, longitude: 0, code: 'E2E-other', location: 'test' },
   });
   await h.db.reservation.update({
     where: { id: b.reservationId },
@@ -796,6 +831,7 @@ it('preserves main timestamp/boot atomicity, expires queued access on reboot and
   expect(snapshot.door).toEqual({
     state: 'CLOSED',
     observedAt: new Date(h.now).toISOString(),
+    expiresAt: new Date(h.now + 15_000).toISOString(),
     fresh: true,
   });
   expect(snapshot.available).toBe(false);

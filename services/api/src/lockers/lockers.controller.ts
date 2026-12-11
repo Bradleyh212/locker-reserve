@@ -45,6 +45,6 @@ export class LockersController {
 
 	@Get('availability')
 	checkAvailability(@Query() dto: CheckAvailabilityDto) {
-		return this.lockersService.checkAvailability(dto)
+		return this.lockersService.checkAvailability(dto, 'admin')
 	}
 }

@@ -5,9 +5,10 @@ import type { Sample } from "./live-payment.ts";
 export type Command = { commandId: string; status: string; acknowledged: boolean };
 export type Readiness = {
   available: boolean; code: string; paymentState: string; serverNow: string;
+  authorizationValidUntil?: string | null;
   unlockMode?: "PHYSICAL";
   retryAt?: string; commands: Command[];
-  door: { state: string; observedAt: string | null; fresh: boolean } | null;
+  door: { state: string; observedAt: string | null; expiresAt?: string | null; fresh: boolean } | null;
 };
 
 const timestamp = (value: unknown): value is string =>
@@ -26,16 +27,23 @@ export function parseReadiness(input: unknown): Readiness {
   if (!r || typeof r.available !== "boolean" || typeof r.code !== "string" ||
       (r.unlockMode !== undefined && r.unlockMode !== "PHYSICAL") ||
       typeof r.paymentState !== "string" || !timestamp(r.serverNow) ||
+      (r.authorizationValidUntil != null && !timestamp(r.authorizationValidUntil)) ||
       (r.retryAt !== undefined && !timestamp(r.retryAt)) || !Array.isArray(r.commands) || r.commands.length > 10 ||
       (r.door !== null && (!r.door || !["OPEN", "CLOSED", "UNKNOWN"].includes(r.door.state) ||
-        typeof r.door.fresh !== "boolean" || (r.door.observedAt !== null && !timestamp(r.door.observedAt)))))
+        typeof r.door.fresh !== "boolean" || (r.door.observedAt !== null && !timestamp(r.door.observedAt)) ||
+        (r.door.expiresAt != null && !timestamp(r.door.expiresAt)))))
     throw Error("Unexpected locker status");
   r.commands.forEach(parseCommand);
   return r;
 }
 
+export function remainingBound(r: Readiness, until?: string | null) {
+  return timestamp(until) ? Math.max(0, Date.parse(until) - Date.parse(r.serverNow)) : 0;
+}
+
 export function freshDoor(r: Readiness, elapsed: number) {
-  return r.door?.fresh && timestamp(r.door.observedAt) && elapsed <= 5000 ? r.door.state : "UNKNOWN";
+  return r.door?.fresh && timestamp(r.door.observedAt) && elapsed < remainingBound(r, r.door.expiresAt)
+    ? r.door.state : "UNKNOWN";
 }
 
 export function canUnlock(
@@ -45,6 +53,7 @@ export function canUnlock(
   const origin = base.replace(/\/$/, "");
   const enabled = origin === localBase || (origin === stagingBase && sample.value.lockerId === physicalId && access.unlockMode === "PHYSICAL");
   return enabled && access.available && access.code === "READY" &&
+    elapsed < remainingBound(access, access.authorizationValidUntil) &&
     access.paymentState === "SUCCEEDED" && freshDoor(access, elapsed) === "CLOSED" &&
     liveReservationStatus(sample.value, Date.parse(access.serverNow) + elapsed) === "active";
 }

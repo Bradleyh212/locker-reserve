@@ -22,7 +22,6 @@ import {
   timeLabel,
   type Locker,
 } from "./model";
-import { visibleInDiscovery } from "./live-availability";
 import { useSession } from "./session";
 import { LockerPicker } from "./locker-picker";
 import { TimePicker } from "./time-picker";
@@ -56,7 +55,7 @@ export function DiscoveryList({
   const stateFor = (locker: Locker) => demo ? "available" : availabilityState(locker.id, rows, known, owned);
 
   const filtered = rows.filter((l) =>
-    (demo || visibleInDiscovery(l) || l.id === owned?.lockerId) && (l.location + " " + lockerDisplayCode(l))
+    (l.location + " " + lockerDisplayCode(l))
       .toLowerCase()
       .includes(query.trim().toLowerCase())
   );

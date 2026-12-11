@@ -2,42 +2,47 @@ import { useCallback, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { canUnlock, parseCommand, parseReadiness, requestOnce, mayReplaceKey, type Command, type Readiness } from "./live-access-contract";
-import { exclusive, loadReservationDraft, loadUnlockKey, liveCheckoutConfigured, requestOwned, saveUnlockKey } from "./live-hold-storage";
+import { exclusive, loadDraft, loadArchivedDraft, loadUnlockKey, liveCheckoutConfigured, requestOwned, saveUnlockKey } from "./live-hold-storage";
 import { parseSnapshot, uuid, type Draft } from "./live-hold-contract";
-import { presentationFor, readKeyParts, rememberPresentation } from "./key-presentation";
+import { presentationFor, readCurrentThenArchived, readKeyParts, rememberPresentation } from "./key-presentation";
 import type { Sample } from "./live-payment";
 
 type KeyState = {
   draft: Draft; reservation: Sample; access: Readiness | null;
-  observedAt: number; key: string | null; command: Command | null;
+  observedAt: number; verifiedAt: number; key: string | null; command: Command | null;
 };
 
 async function readKey(id: string, publish: (sample: Sample) => void, knownDraft?: Draft): Promise<KeyState> {
   if (!uuid.test(id)) throw Error("Reservation unavailable");
-  const draft = knownDraft ?? await loadReservationDraft(id);
-  if (!draft) throw Error("Reservation unavailable");
-  const observedAt = performance.now();
   const path = `/v1/customer/reservations/${id}`;
-  const { reservation, access: checks } = await readKeyParts(async () => {
-    const value = await requestOwned(draft, `/public/reservations/${id}`,
-      (data) => parseSnapshot(data, draft));
-    if (!value || value.id !== id) throw Error("Reservation unavailable");
-    return { value, observedAt };
-  }, async () => {
-    try {
-      const [access, recovery] = await Promise.all([
-        requestOwned(draft, path + "/access", parseReadiness),
-        loadUnlockKey(id).then(async key => ({
-          key, command: key ? await requestOwned(draft, path + "/unlock-requests", parseCommand,
-            { key, missing: true }) : null,
-        })),
-      ]);
-      return { access, ...recovery };
-    } catch {
-      return { access: null, key: null, command: null };
-    }
-  }, publish);
-  return { draft, reservation, observedAt, ...checks };
+  async function read(draft: Draft): Promise<KeyState | null> {
+    const observedAt = performance.now();
+    const { reservation, access: checks } = await readKeyParts(async () => {
+      const value = await requestOwned(draft, `/public/reservations/${id}`,
+        (data) => parseSnapshot(data, draft), { missing: true });
+      if (!value) return null;
+      if (value.id !== id) throw Error("Reservation unavailable");
+      return { value, observedAt };
+    }, async () => {
+      try {
+        const [access, recovery] = await Promise.all([
+          requestOwned(draft, path + "/access", parseReadiness, { missing: true }),
+          loadUnlockKey(id).then(async key => ({
+            key, command: key ? await requestOwned(draft, path + "/unlock-requests", parseCommand,
+              { key, missing: true }) : null,
+          })),
+        ]);
+        return { access, ...recovery };
+      } catch {
+        return { access: null, key: null, command: null };
+      }
+    }, publish);
+    return reservation && checks ? { draft, reservation, observedAt, verifiedAt: performance.now(), ...checks } : null;
+  }
+  const next = (knownDraft && await read(knownDraft)) ||
+    await readCurrentThenArchived(loadDraft, () => loadArchivedDraft(id), read);
+  if (!next) throw Error("Reservation unavailable");
+  return next;
 }
 
 export function useLiveDigitalKey(id: string | undefined) {
@@ -63,7 +68,6 @@ export function useLiveDigitalKey(id: string | undefined) {
     reading.current = version;
     try {
       setRefreshing(true);
-      setState(null);
       const next = await readKey(id, sample => {
         if (generation.current !== version) return;
         present(sample);
@@ -109,14 +113,14 @@ export function useLiveDigitalKey(id: string | undefined) {
   }, [id, refresh]));
 
   async function unlock() {
-    if (!id || !liveCheckoutConfigured() || !focused.current || !active.current || mutating.current || reading.current === generation.current) return;
+    if (!id || !liveCheckoutConfigured() || !focused.current || !active.current || mutating.current) return;
     mutating.current = true;
     setState(null);
     setSending(true); setMessage("");
-    const version = generation.current;
+    const version = ++generation.current;
     try {
       await exclusive(async () => {
-        const latest = await readKey(id, sample => { if (generation.current === version) present(sample); });
+        const latest = await readKey(id, sample => { if (generation.current === version) present(sample); }, verifiedDraft.current);
         const path = `/v1/customer/reservations/${id}/unlock-requests`;
         const mostRecent = latest.command ?? latest.access?.commands[0];
         const allowed = () => (!mostRecent || mayReplaceKey(mostRecent)) && generation.current === version && focused.current && active.current &&

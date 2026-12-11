@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiUrl, authFetch } from "../lib/auth";
 import { type Device } from "./device-model";
 import type { Feedback } from "./DeviceDrawer";
+import { ageDevices } from "./snapshot-expiry";
 import type { ClockSample } from "./Cooldown";
 
 export function useDeviceManagement(onInventory?: () => void) {
@@ -39,25 +40,11 @@ export function useDeviceManagement(onInventory?: () => void) {
       // Age the last successful snapshot even when the browser loses its connection.
       // Starting the age at request time conservatively includes network transit.
       const publish = () => {
-        let next = Infinity;
-        const elapsed = performance.now() - started;
-        setDevices(data.map(d => {
-          const { snapshotAtMs, freshnessMs } = d;
-          if (snapshotAtMs === undefined || freshnessMs === undefined) return d;
-          const fresh = (stamp: string | null, wasFresh: boolean) => {
-            if (!stamp || !wasFresh) return false;
-            const remaining = Date.parse(stamp) + freshnessMs - snapshotAtMs - elapsed;
-            if (remaining > 0) next = Math.min(next, remaining);
-            return remaining > 0;
-          };
-          const online = fresh(d.lastSeen, d.online);
-          const doorFresh = fresh(d.doorObservedAt ?? d.lastSeen, !!d.doorFresh);
-          const outputFresh = fresh(d.outputObservedAt ?? d.lastSeen, d.outputFresh ?? d.online);
-          if (outputFresh === (d.outputFresh ?? d.online) && online === d.online && doorFresh === d.doorFresh) return d;
-          return { ...d, online, doorFresh, outputFresh, unlock: { ...d.unlock, allowed: false,
-            blockedReason: !online ? "Heartbeat expired" : !doorFresh ? "Door observation expired" : "Output observation expired" } };
-        }));
-        if (Number.isFinite(next)) expiry.current = setTimeout(publish, Math.ceil(next));
+        expiry.current = undefined;
+        const aged = ageDevices(data, performance.now() - started);
+        setDevices(aged.devices);
+        if (Number.isFinite(aged.nextExpiry))
+          expiry.current = setTimeout(publish, Math.ceil(aged.nextExpiry));
       };
       publish();
       snapshotFailed.current = false;
@@ -83,7 +70,7 @@ export function useDeviceManagement(onInventory?: () => void) {
   }, []);
   useEffect(() => {
     mounted.current = true;
-    const initial = setTimeout(() => void refresh(), 0);
+    let stopped = false;
     let connected = false;
     let dirtyDevices = false;
     let dirtyInventory = false;
@@ -99,25 +86,40 @@ export function useDeviceManagement(onInventory?: () => void) {
       timer ??= setTimeout(flush, 0);
     };
     onSettled.current = () => { if (dirtyDevices) schedule(true, false); };
+    schedule(true, false);
     let source: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
-      if (typeof EventSource === "undefined" || !mounted.current) return;
+      if (typeof EventSource === "undefined" || stopped) return;
       const stream = new EventSource(apiUrl("/v1/admin/events"), { withCredentials: true });
       source = stream;
-      stream.onmessage = event => {
+      stream.onopen = () => {
+        if (stopped || source !== stream) return;
         connected = true;
         setReconnecting(false);
         setLive(true);
-        if (event.data === "snapshot" || event.data === "inventory") schedule(true, true);
+        // Reconcile once on every connection, even when no change arrives.
+        schedule(true, true);
+      };
+      stream.onmessage = event => {
+        if (stopped || source !== stream) return;
+        const opened = connected;
+        connected = true;
+        setReconnecting(false);
+        setLive(true);
+        if (event.data === "inventory" || (event.data === "snapshot" && !opened)) schedule(true, true);
         else if (event.data === "devices") schedule(true, false);
       };
       stream.onerror = () => {
+        if (stopped || source !== stream) return;
         connected = false;
         setLive(false);
         setReconnecting(stream.readyState === EventSource.CONNECTING);
-        if (stream.readyState === EventSource.CLOSED && mounted.current)
+        if (stream.readyState === EventSource.CLOSED) {
+          stream.close();
+          source = null;
           retry = setTimeout(connect, 30000);
+        }
       };
     };
     connect();
@@ -127,15 +129,16 @@ export function useDeviceManagement(onInventory?: () => void) {
       if (!connected || snapshotFailed.current || ticks % 10 === 0) schedule(true, ticks % 10 === 0);
     }, 3000);
     return () => {
+      stopped = true;
       mounted.current = false;
       onSettled.current = undefined;
       clearTimeout(expiry.current);
       clearTimeout(retry);
       source?.close();
-      clearTimeout(initial);
       clearTimeout(timer);
       clearInterval(t);
       request.current?.abort();
+      request.current = null;
     };
   }, [refresh, onInventory]);
 

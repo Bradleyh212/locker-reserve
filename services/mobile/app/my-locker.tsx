@@ -1,6 +1,6 @@
 import { useHoldClock } from "../src/live-reservation-summary";
 import { useLiveDigitalKey } from "../src/live-digital-key";
-import { canUnlock, freshDoor, mayReplaceKey } from "../src/live-access-contract";
+import { canUnlock, freshDoor, mayReplaceKey, remainingBound } from "../src/live-access-contract";
 import { liveCheckoutConfigured } from "../src/live-hold-storage";
 import { liveReservationStatus, receiptBooking, serverTime } from "../src/live-checkout-state";
 import { useSession } from "../src/session";
@@ -14,6 +14,7 @@ import { useSaved } from "../src/saved";
 import { Bookmark } from "lucide-react-native";
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -101,6 +102,20 @@ export default function MyLocker() {
     if (booking) setConfirmId(booking.id);
   }, [booking]);
 
+  const [expiryTick, setExpiryTick] = useState(0);
+  const keyState = digital.state;
+  useEffect(() => {
+    if (!keyState?.access) return;
+    const { access, observedAt } = keyState;
+    const now = performance.now();
+    const timers = [access.door?.expiresAt, access.authorizationValidUntil]
+      .map(until => observedAt + remainingBound(access, until) - now)
+      .map(delay => setTimeout(() => setExpiryTick(performance.now()), Math.max(0, Math.ceil(delay))));
+    return () => timers.forEach(clearTimeout);
+  }, [keyState]);
+  // Include the render time when a response lands after its server deadline.
+  const accessClock = Math.max(expiryTick, monotonic, keyState?.verifiedAt ?? 0);
+
   if (!booking || (!isLive && (!ready || error))) {
     return (
       <Page back discoveryNav={false}>
@@ -122,12 +137,12 @@ export default function MyLocker() {
 
   const access = digital.state?.access;
   const command = digital.state?.command ?? access?.commands[0];
-  const elapsed = digital.state ? Math.max(0, monotonic - digital.state.observedAt) : Infinity;
+  const elapsed = digital.state ? Math.max(0, accessClock - digital.state.observedAt) : Infinity;
   const door = access ? freshDoor(access, elapsed) : "UNKNOWN";
   const receiving = !!command && !mayReplaceKey(command);
   const liveEnabled = !!(digital.state && access && liveCheckoutConfigured() && !digital.sending &&
     !receiving && canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", digital.state.reservation,
-      access, digital.state.observedAt, monotonic));
+      access, digital.state.observedAt, accessClock));
   const enabled = isLive ? liveEnabled : status === "active" && mode === "demo";
 
   const remaining = Math.max(0, end - referenceNow);

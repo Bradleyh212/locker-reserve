@@ -61,14 +61,25 @@ export function parseDiagnostics(value: unknown): Diagnostics | undefined {
   };
 }
 
-export type DoorObservation = { boot: string; at: number; state: 'OPEN' | 'CLOSED' };
+export type DoorObservation = { boot: string; at: number; state: 'OPEN' | 'CLOSED' | 'UNKNOWN' };
 
 export function isDoorObservation(data: unknown): data is DoorObservation {
   const sample = data as DoorObservation | null;
   return !!sample && typeof sample.boot === 'string' && /^[a-f0-9]{32}$/.test(sample.boot) &&
-    Number.isSafeInteger(sample.at) && (sample.state === 'OPEN' || sample.state === 'CLOSED');
+    Number.isSafeInteger(sample.at) && (sample.state === 'OPEN' || sample.state === 'CLOSED' || sample.state === 'UNKNOWN');
 }
 
+export const MAX_OBSERVATION_FUTURE_MS = 2000;
+
 export function inObservationWindow(at: number, now = Date.now()) {
-  return at > now - freshnessMs() && at <= now + 2000;
+  return at > now - freshnessMs() && at <= now + MAX_OBSERVATION_FUTURE_MS;
+}
+
+
+// Use the device clock to order reports, and never give a report freshness
+// beyond the server receipt time. A queued write cannot regain freshness.
+export function observationClock(at: number, receivedAt: number, now: number) {
+  if (!Number.isSafeInteger(at) || !inObservationWindow(at, receivedAt)) return null;
+  const observedAt = new Date(Math.min(at, receivedAt));
+  return isFresh(observedAt, now) ? { sourceAt: new Date(at), observedAt } : null;
 }

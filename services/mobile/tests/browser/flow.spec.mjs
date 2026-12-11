@@ -46,12 +46,12 @@ test("customer availability handles denied networks, retries, empty filters and 
       "/public/lockers/availability",
     );
     expect(route.request().headers().accept).toBe("application/vnd.lockerreserve.availability.v2+json");
+    expect(route.request().headers().authorization).toBeUndefined();
     return route.fulfill(
       ++calls === 1
         ? { status: 403 }
         : { json: { version: 2, lockers: [
           { id: "fixture", code: "L-42", location: "Fixture hall", available: true },
-          { id: "internal", code: "STAGING-VERIFY-42", location: "Fixture hall", available: true },
         ] } },
     );
   });
@@ -65,18 +65,21 @@ test("customer availability handles denied networks, retries, empty filters and 
   await page.getByLabel("Search lockers").fill("nonexistent");
   await expect(page.getByText("No matching lockers")).toBeVisible();
   await page.getByLabel("Search lockers").fill("");
-  await expect(page.getByText("STAGING-VERIFY-42")).toHaveCount(0);
+  await expect(page.getByText("1 AVAILABLE", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "L-42 at Fixture hall" }).click();
   await expect(page.getByText("Selected locker")).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
 });
-test("an empty legacy response leaves live availability unknown", async ({ page }) => {
-  await page.route("https://locker-api.invalid/**", route => route.fulfill({ json: [] }));
+test("legacy private fixture rows stay hidden and leave live availability unknown", async ({ page }) => {
+  await page.route("https://locker-api.invalid/**", route => route.fulfill({ json: [
+    { id: "internal", code: "STAGING-VERIFY-42", location: "Fixture hall" },
+  ] }));
   await page.goto("/settings");
   await page.getByRole("button", { name: "Connected API" }).click();
   await page.getByRole("button", { name: "List", exact: true }).click();
   await expect(page.getByText("Availability unknown", { exact: true })).toBeVisible();
   await expect(page.getByText("0 AVAILABLE", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("STAGING-VERIFY-42")).toHaveCount(0);
 });
 test("checkout deep link requires a selection on a narrow phone", async ({
   page,

@@ -1,19 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { AppState, Platform } from "react-native";
+import { fetch as expoFetch } from "expo/fetch";
+import { AppState } from "react-native";
 import { liveCheckoutConfigured, loadDraft, requestHold } from "./live-hold-storage";
 import { holdRemaining } from "./live-checkout-state";
-import type { Snapshot } from "./live-hold-contract";
+import { physicalId, type Snapshot } from "./live-hold-contract";
 import { useSlotValidity } from "./slot-validity";
-import { customerDiscoverable, testLockerId, hour, ownedPendingHold, readAvailability, type Locker, type Mode, type Slot } from "./model";
+import { hour, ownedPendingHold, readAvailability, type Locker, type Mode, type Slot } from "./model";
 
-// The private staging build may list the same enrolled prototype as the native map.
-const discoveryConfig = {
-  development: __DEV__, platform: Platform.OS,
-  base: process.env.EXPO_PUBLIC_API_BASE_URL ?? "", lockerId: testLockerId,
-};
-export function visibleInDiscovery(locker: Locker) {
-  return customerDiscoverable(locker, discoveryConfig);
-}
+import { canEnterPrototypeInvite, usePrototypeInvite } from "./prototype-invite";
 
 type Observation = {
   key: string;
@@ -31,11 +25,16 @@ export function invalidateLiveAvailability() {
 }
 
 export function useLiveAvailability(mode: Mode, slot: Slot) {
+  const invite = usePrototypeInvite();
   const valid = useSlotValidity(slot);
   const [sample, setSample] = useState<Observation>();
   const [revision, revise] = useState(0);
   const refresh = useCallback(() => revise((n) => n + 1), []);
-  const key = [mode, slot.start, slot.hours, slot.immediate, valid, revision].join(":");
+  const [prototypeGrant, setPrototypeGrant] = useState<{ revision: number; expiry: number }>();
+  const [authorization, setAuthorization] = useState({ invite, revision: 0 });
+  if (authorization.invite !== invite)
+    setAuthorization({ invite, revision: authorization.revision + 1 });
+  const key = [authorization.revision, mode, slot.start, slot.hours, slot.immediate, valid, revision].join(":");
 
   useEffect(() => {
     if (mode !== "live" || !valid || slot.immediate) return;
@@ -49,10 +48,13 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
       const observedAt = performance.now();
       const timeout = setTimeout(() => request.abort(), 10000);
       try {
-        const { rows, complete } = await readAvailability(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", slot, request.signal);
+        const { rows, complete, prototypeVisibilityMs } = await readAvailability(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", slot, request.signal, expoFetch, invite);
         clearTimeout(timeout);
         if (stopped) return;
         if (request.signal.aborted) throw Error("Availability request timed out.");
+        const expiry = observedAt + (prototypeVisibilityMs ?? 0);
+        setPrototypeGrant(expiry > performance.now() && rows.some(row => row.id === physicalId)
+          ? { revision: authorization.revision, expiry } : undefined);
         setSample((previous) => {
           const keep = previous?.key === key && previous.owned &&
             rows.some((row) => row.id === previous.owned?.lockerId && !row.available);
@@ -89,7 +91,14 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
       foreground.remove();
       listeners.delete(refresh);
     };
-  }, [key, mode, refresh, slot, valid]);
+  }, [authorization.revision, invite, key, mode, refresh, slot, valid]);
+
+  useEffect(() => {
+    if (!prototypeGrant) return;
+    const delay = Math.min(2147483647, Math.max(0, Math.ceil(prototypeGrant.expiry - performance.now())));
+    const timer = setTimeout(() => setPrototypeGrant(undefined), delay);
+    return () => clearTimeout(timer);
+  }, [prototypeGrant]);
 
   const current = sample?.key === key ? sample : undefined;
   useEffect(() => {
@@ -105,5 +114,8 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
     }, Math.max(0, current.observedAt + 12000 - performance.now()));
     return () => clearTimeout(timer);
   }, [current]);
-  return { rows: current?.rows ?? [], known: !!current?.rows, complete: current?.complete === true, owned: current?.owned, error: current?.error, loading: valid && !current, refresh };
+  const prototypeVisible = !!prototypeGrant && prototypeGrant.revision === authorization.revision;
+  const rows = (current?.rows ?? []).filter(row =>
+    !canEnterPrototypeInvite() || row.id !== physicalId || prototypeVisible || current?.owned?.lockerId === row.id);
+  return { prototypeVisible, rows, known: !!current?.rows, complete: current?.complete === true, owned: current?.owned, error: current?.error, loading: valid && !current, refresh };
 }

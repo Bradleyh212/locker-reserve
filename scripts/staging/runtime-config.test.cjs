@@ -30,3 +30,18 @@ test('only the normal API receives the administrator ceiling', () => using(sampl
 for (const [field,value] of [['STRIPE_SECRET_KEY','sk_live_fixture'],['JWT_SECRET','short'],['DATABASE_URL','postgresql://locker:fixture@localhost:5433/locker'],['UNEXPECTED_SECRET','forbidden'],['STRIPE_WEBHOOK_SECRET','']])
   test(`rejects invalid ${field} without revealing values`, () => using({...sample,[field]:value}, file => assert.throws(()=>configuration({STAGING_CONFIG_FILE:file}))));
 test('missing private file fails closed', () => assert.throws(()=>configuration({STAGING_CONFIG_FILE:'/nonexistent/staging-test.json'})));
+
+test('prototype invite is optional, loaded only from the private staging file and cannot arm customer unlock', () => {
+  const field = 'STAGING_PROTOTYPE_INVITE_SHA256';
+  const expires = 'STAGING_PROTOTYPE_INVITE_UNTIL';
+  using(sample, file => assert.equal(configuration({ STAGING_CONFIG_FILE: file, [field]: 'a'.repeat(64) })[field], undefined));
+  const scoped = { ...sample, [field]: 'a'.repeat(64), [expires]: '2030-01-01T00:00:00Z' };
+  using(scoped, file => {
+    const env = configuration({ STAGING_CONFIG_FILE: file });
+    assert.equal(env[field], scoped[field]);
+    assert.equal(env[expires], scoped[expires]);
+    assert.equal(env.CUSTOMER_UNLOCK_PULSE_MS, '0');
+  });
+  using({ ...scoped, [expires]: '' }, file => assert.throws(() => configuration({ STAGING_CONFIG_FILE: file })));
+  using({ ...sample, [field]: scoped[field] }, file => assert.throws(() => configuration({ STAGING_CONFIG_FILE: file })));
+});

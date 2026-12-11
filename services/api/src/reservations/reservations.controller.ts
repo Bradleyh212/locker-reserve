@@ -23,7 +23,7 @@ export class ReservationsController {
 
 	@Post('hold')
 	createHold(@Body() dto: CreateHoldDto) {
-		return this.reservationsService.createHold(dto)
+		return this.reservationsService.createHold(dto, undefined, undefined, 'admin')
 	}
 
 	@Patch(':id/confirm')

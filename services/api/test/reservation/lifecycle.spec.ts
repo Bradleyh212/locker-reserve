@@ -1,3 +1,5 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { physicalPilotLockerId } from '../../src/customer/access-policy';
 import { Harness } from './harness';
 
 const h = new Harness();
@@ -30,6 +32,71 @@ describe('availability and holds: HTTP + PostgreSQL + Redis', () => {
     await h.db.reservation.update({ where: { id: hold.body.id }, data: { status: 'HOLD' } });
     expect((await live().expect(200)).body.lockers[0]).toMatchObject({ available: true });
     expect(await cacheKeys()).toHaveLength(0);
+  });
+
+  it('keeps private inventory out of discovery, both availability versions and public booking', async () => {
+    const invite = 'D'.repeat(43);
+    const headers = { 'X-Forwarded-Proto': 'https', Authorization: `LockerPrototype ${invite}` };
+    const privateId = randomUUID();
+    const verificationId = randomUUID();
+    await h.db.locker.createMany({ data: [
+      { id: privateId, code: 'PRIVATE', location: 'fixture', latitude: 0, longitude: 0 },
+      { id: verificationId, code: 'VERIFY-1', location: 'fixture', latitude: 0, longitude: 0, mapPublished: true },
+      { id: physicalPilotLockerId, code: 'PHYSICAL', location: 'fixture', latitude: 0, longitude: 0, mapPublished: true },
+    ] });
+    const range = h.range();
+    const availability = (extra: Record<string, string> = {}) => h.availability(range).query({ includeUnavailable: 'true' }).set(extra);
+    const v2 = { Accept: 'application/vnd.lockerreserve.availability.v2+json' };
+    const discovery = (extra: Record<string, string> = {}) => h.http().get('/public/lockers/discovery').set(extra);
+    const proof = randomBytes(32).toString('base64url');
+    const key = randomUUID();
+    const hold = (lockerId: string, scoped = false, secure = scoped, owner = proof, requestKey = key, terms = range) =>
+      h.http().post('/public/reservations/hold')
+        .set('Authorization', scoped ? `LockerPrototype ${owner}.${invite}` : `Bearer ${owner}`)
+        .set('Idempotency-Key', requestKey).set(secure ? { 'X-Forwarded-Proto': 'https' } : {})
+        .send({ lockerId, ...terms });
+    const ids = (rows: { id: string }[]) => rows.map(row => row.id);
+    try {
+      process.env.STAGING_CONFIG_FILE = 'fixture';
+      process.env.STAGING_PROTOTYPE_INVITE_SHA256 = createHash('sha256').update(invite).digest('hex');
+      process.env.STAGING_PROTOTYPE_INVITE_UNTIL = new Date(h.now + 60_000).toISOString();
+      h.setTrustedProxy('127.0.0.1');
+      expect(ids((await discovery().expect(200)).body)).toEqual([h.lockerId]);
+      expect(ids((await discovery(headers).expect(200)).body)).toEqual([h.lockerId, physicalPilotLockerId]);
+      const legacy = (await availability().expect(200)).body;
+      expect(ids(legacy)).toEqual([h.lockerId]);
+      expect(legacy[0]).not.toHaveProperty('available');
+      expect(ids((await availability(v2).expect(200)).body.lockers)).toEqual([h.lockerId]);
+      expect(ids((await availability(headers).expect(200)).body)).toEqual([h.lockerId, physicalPilotLockerId]);
+      const expanded = (await availability({ ...headers, ...v2 }).expect(200)).body;
+      expect(ids(expanded.lockers)).toEqual([h.lockerId, physicalPilotLockerId]);
+      expect(expanded.lockers[1]).not.toHaveProperty('latitude');
+      expect(expanded.prototypeVisibilityMs).toBe(60_000);
+      for (const id of [privateId, verificationId, physicalPilotLockerId]) await hold(id).expect(404);
+      await hold(privateId, true).expect(404);
+      await hold(physicalPilotLockerId, true, false).expect(404);
+      const receipt = (await hold(physicalPilotLockerId, true).expect(201)).body;
+      h.advance(60_000);
+      expect(ids((await availability(headers).expect(200)).body)).toEqual([h.lockerId]);
+      const repeat = (await hold(physicalPilotLockerId, false, true).expect(201)).body;
+      expect(repeat).toMatchObject({ id: receipt.id, expiresAt: receipt.expiresAt });
+      await hold(physicalPilotLockerId, false, true, proof, key, h.range()).expect(409);
+      const otherOwner = randomBytes(32).toString('base64url');
+      await hold(physicalPilotLockerId, false, true, otherOwner).expect(404);
+      await hold(physicalPilotLockerId, true, true, otherOwner, randomUUID()).expect(404);
+      expect(await h.db.reservation.count()).toBe(1);
+      // Revoking publication takes effect even when the availability cache is warm.
+      await h.db.locker.update({ where: { id: h.lockerId }, data: { mapPublished: false } });
+      expect((await availability().expect(200)).body).toEqual([]);
+      await h.http().post('/reservations/hold').send({ lockerId: privateId, ...h.range() }).expect(401);
+      await h.http().post('/reservations/hold').set('Cookie', h.cookie)
+        .send({ lockerId: privateId, ...h.range() }).expect(201);
+    } finally {
+      h.setTrustedProxy();
+      delete process.env.STAGING_CONFIG_FILE;
+      delete process.env.STAGING_PROTOTYPE_INVITE_SHA256;
+      delete process.env.STAGING_PROTOTYPE_INVITE_UNTIL;
+    }
   });
 
   it('caches availability in real Redis and invalidates it after a hold', async () => {

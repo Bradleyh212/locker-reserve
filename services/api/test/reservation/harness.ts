@@ -7,6 +7,7 @@ import { createClient } from 'redis';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { configureProxy } from '../../src/proxy-config';
 import { PaymentsService } from '../../src/payments/payments.service';
 import { ReservationsService } from '../../src/reservations/reservations.service';
 import Stripe from 'stripe';
@@ -37,6 +38,9 @@ export class Harness {
   http() {
     return request(this.app.getHttpServer());
   }
+  setTrustedProxy(peer?: string) {
+    configureProxy(this.app.getHttpAdapter().getInstance(), { TRUSTED_PROXY_IP: peer });
+  }
   async start() {
     this.redis.on('error', () => {
       /* connect/command promises surface Redis failures. */
@@ -53,6 +57,7 @@ export class Harness {
       imports: [AppModule],
     }).compile();
     this.app = module.createNestApplication({ rawBody: true });
+    this.setTrustedProxy();
     // Mock only outbound Stripe creation; use the real signature parser/handler.
     this.stripe = (
       this.app.get(PaymentsService) as unknown as { stripe: StripeClient }
@@ -128,7 +133,7 @@ export class Harness {
     this.eventNumber = 0;
     this.lockerId = (
       await this.db.locker.create({
-        data: { id: lockerId, code: 'E2E-101', location: 'test-only' },
+        data: { id: lockerId, code: 'E2E-101', location: 'test-only', mapPublished: true, latitude: 0, longitude: 0 },
       })
     ).id;
     await this.db.lockerDevice.create({

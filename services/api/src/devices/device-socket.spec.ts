@@ -13,7 +13,7 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
   const old = process.env.DEVICE_WSS_ENABLED;
   process.env.DEVICE_WSS_ENABLED = 'true';
   const feed = new CommitFeed();
-  const observeOutput = jest.fn().mockResolvedValue(true);
+  const observeOutput = jest.fn().mockResolvedValue('applied');
   const observeDoor = jest.fn().mockResolvedValue(true);
   const gateway = new DeviceSocket({ authenticate: async (h: string) => {
     if (!['Bearer a', 'Bearer b'].includes(h)) throw Error();
@@ -47,8 +47,23 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
     const stored = once(a, 'message');
     a.send(JSON.stringify(edge));
     expect(String((await stored)[0])).toBe('out:17');
-    expect(observeOutput).toHaveBeenCalledWith('a', 'fixture', edge);
-    const replaced = once(a, 'close');
+    expect(observeOutput).toHaveBeenCalledWith('a', 'fixture', edge, expect.any(Number));
+    const v2 = new WebSocket(url, { ca, headers: {
+      Authorization: 'Bearer a', 'X-Locker-Output': '1', 'X-Locker-Observation': '2',
+    } });
+    const receivedFrames: string[] = [];
+    await new Promise<void>(resolve => v2.on('message', raw => {
+      receivedFrames.push(String(raw));
+      if (receivedFrames.length === 2) resolve();
+    }));
+    expect(receivedFrames).toEqual(['output_v2', 'wake']);
+    for (const [status, code] of [['applied','a'], ['historical','h'], ['duplicate','d'], ['rejected','r']]) {
+      observeOutput.mockResolvedValueOnce(status);
+      const reply = once(v2, 'message');
+      v2.send(JSON.stringify(edge));
+      expect(String((await reply)[0])).toBe(`out:${code}:17`);
+    }
+    const replaced = once(v2, 'close');
     const again = open('a');
     await Promise.all([replaced, once(again, 'message')]);
     // Hold the concurrent command response until the reed observation is acknowledged.
@@ -62,7 +77,7 @@ it('isolates authenticated sockets, replaces a duplicate and resyncs on reconnec
       const ack = once(again, 'message');
       again.send(JSON.stringify(sample));
       expect(String((await ack)[0])).toBe('observed');
-      expect(observeDoor).toHaveBeenCalledWith('a', 'fixture', sample);
+      expect(observeDoor).toHaveBeenCalledWith('a', 'fixture', sample, expect.any(Number));
       expect(response.writableEnded).toBe(false);
 
       // Force backpressure deterministically; a late intermediate frame must

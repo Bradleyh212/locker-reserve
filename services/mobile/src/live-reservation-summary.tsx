@@ -40,9 +40,9 @@ export function LiveReservationSummary({ renderReceipt }: {
           return value ? { kind: "receipt", value, observedAt } : { kind: "unknown" };
         });
         if (alive) setState(next);
-        const history = await loadArchivedReceipts();
+        const { entries: history, incomplete: damaged } = await loadArchivedReceipts();
         const receipts: Receipt[] = [];
-        let incomplete = false;
+        let incomplete = damaged;
         for (const entry of history) {
           if (!alive) return;
           if (next.kind === "receipt" && next.value.id === entry.id) continue;
@@ -55,7 +55,12 @@ export function LiveReservationSummary({ renderReceipt }: {
           } catch { incomplete = true; }
         }
         if (alive) { setArchived(receipts); setHistoryUnavailable(incomplete); }
-      } catch { if (alive) { setState({ kind: "unknown" }); setHistoryUnavailable(true); } }
+      } catch {
+        if (alive) {
+          setState(previous => previous.kind === "loading" ? { kind: "unknown" } : previous);
+          setHistoryUnavailable(true);
+        }
+      }
       finally { running = false; }
     }
     void refresh();

@@ -10,12 +10,14 @@
 #include <time.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <esp_sntp.h>
 #include <sys/time.h>
 #include "../include/device_diagnostics.h"
 #include "../include/locker.h"
 #include "../include/device_protocol.h"
 #include "../include/door_heartbeat.h"
 #include "../include/live_poll.h"
+#include "../include/observation_clock.h"
 #include "../include/firmware_app.h"
 
 #if __has_include("../include/config.local.h")
@@ -180,14 +182,22 @@ bool saveJournal() {
 // Only GPIO and a small value object are accessed under the spinlock. TLS,
 // Serial, NVS and the actuator stay on the Arduino loop task.
 void sampleDoorTask(void*) {
+#if DEVICE_WSS_ENABLED
+  locker::DoorState published = locker::DoorState::Unknown;
+#endif
   for (;;) {
     portENTER_CRITICAL(&sensorMux);
     const auto previous = sensor.sequence();
-    sensor.sample(digitalRead(DOOR_PIN) == LOW, millis());
+    const auto now = millis();
+    sensor.sample(digitalRead(DOOR_PIN) == LOW, now);
     const auto current = sensor;
     portEXIT_CRITICAL(&sensorMux);
 #if DEVICE_WSS_ENABLED
-    if (current.sequence() != previous) locker::live::changed(current);
+    const auto observed = current.observation(now);
+    if (observed != published) {
+      published = observed;
+      locker::live::changed(current);
+    }
 #endif
     if (reedTransitions && current.sequence() != previous)
       xQueueSend(reedTransitions, &current, 0);
@@ -207,8 +217,7 @@ bool doorAllowsPulse() {
   const auto now = millis();
   // Include the current pin level even if a transition happened since the
   // sampler last ran. A CLOSED pin alone cannot refresh a stalled sampler.
-  if (digitalRead(DOOR_PIN) != LOW) sensor.sample(false, now);
-  const bool allowed = sensor.canUnlock(now);
+  const bool allowed = digitalRead(DOOR_PIN) == LOW && sensor.canUnlock(now);
   portEXIT_CRITICAL(&sensorMux);
   return allowed;
 }
@@ -348,13 +357,11 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   timeval sampledTime{};
   gettimeofday(&sampledTime, nullptr);
   const uint32_t started = millis();
-  const auto observed = snapshot.fresh(started) ? snapshot.state(started) : locker::DoorState::Unknown;
+  const auto observed = snapshot.observation(started);
   const char* reportedDoor = doorState(observed);
-  const uint32_t sampleAge = started - snapshot.sampledAt();
-  // UNKNOWN records the current inability to confirm the level. A known
-  // observation uses the sample's time, never the later HTTP completion time.
-  const double observedAtMs = sampledTime.tv_sec * 1000.0 + sampledTime.tv_usec / 1000 -
-    (observed == locker::DoorState::Unknown ? 0 : sampleAge);
+  const int64_t utcNow = int64_t(sampledTime.tv_sec) * 1000 + sampledTime.tv_usec / 1000;
+  const auto observedAtMs = locker::observationUtc(utcNow, started,
+    observed == locker::DoorState::Unknown ? started : snapshot.confirmedAt());
   Serial.printf("Reed seq=%lu state=%s raw_edge_ms=%lu stable_ms=%lu sample_ms=%lu scheduled_ms=%lu\n",
     (unsigned long)snapshot.sequence(), reportedDoor, (unsigned long)snapshot.edgeAt(),
     (unsigned long)snapshot.stableAt(), (unsigned long)snapshot.sampledAt(), (unsigned long)started);
@@ -364,7 +371,8 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   const String validatingUpdate = locker::firmware::otaValidatingUpdate();
   if (validatingUpdate.length()) cJSON_AddStringToObject(b, "otaValidatingUpdate", validatingUpdate.c_str());
 #endif
-  cJSON_AddNumberToObject(b, "outputObservedAtMs", sampledTime.tv_sec * 1000.0 + sampledTime.tv_usec / 1000);
+  cJSON_AddNumberToObject(b, "heartbeatAtMs", utcNow);
+  cJSON_AddNumberToObject(b, "outputObservedAtMs", utcNow);
 
   cJSON_AddStringToObject(
     b,
@@ -428,6 +436,9 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   Serial.printf("WSS samples sent=%u accepted=%u rejected=%u server_coalesced=%u local_queue_full=%u\n",
     locker::live::sent.load(), locker::live::accepted.load(), locker::live::rejected.load(),
     locker::live::serverCoalesced.load(), locker::live::queueFull.load());
+  Serial.printf("WSS output received=%u applied=%u historical=%u duplicate=%u rejected=%u dropped=%u\n",
+    locker::live::outputReceived.load(), locker::live::outputApplied.load(), locker::live::outputHistorical.load(),
+    locker::live::outputDuplicates.load(), locker::live::outputRejected.load(), locker::live::outputLost.load());
 #endif
   doorHeartbeat.attempted(started, observed, diagnostics.heartbeatAccepted);
   Serial.printf("Reed seq=%lu response_ms=%lu accepted=%d\n", (unsigned long)snapshot.sequence(),
@@ -967,6 +978,9 @@ void begin() {
     "Starting NTP synchronization..."
   );
 
+  // The initial large correction can step UTC. Subsequent small corrections
+  // slew the wall clock while GPIO debounce and cutoff stay monotonic.
+  sntp_set_sync_mode(SNTP_SYNC_MODE_SMOOTH);
   configTime(
     0,
     0,
@@ -1172,17 +1186,24 @@ void run() {
   // HEARTBEAT
   // --------------------------------------------------
 
-  const auto snapshot = doorSnapshot();
   const uint32_t now = millis();
-  if (doorHeartbeat.due(snapshot.state(now), snapshot.fresh(now), now)) {
+  if (locker::live::resultDue(pendingReport, storageReady, reportBlocked,
+                             now - reportLastAttempt, reportRetryDelay)) {
+    report();
+    return;
+  }
+  const auto snapshot = doorSnapshot();
+  const uint32_t snapshotNow = millis();
+  if (doorHeartbeat.due(snapshot.observation(snapshotNow), snapshotNow)) {
     heartbeat(snapshot);
     otaMarkHealthy(diagnostics.heartbeatAccepted && doorSnapshot().fresh(millis()),
                    storageReady, WiFi.status() == WL_CONNECTED, time(nullptr) >= 1767225600);
     // Give a transition captured during the POST priority over starting a
     // second blocking operation. Periodic retries alone must not starve polls.
     const auto latest = doorSnapshot();
-    if (diagnostics.heartbeatAccepted && latest.fresh(millis()) &&
-        latest.sequence() != snapshot.sequence()) return;
+    const auto latestNow = millis();
+    if (diagnostics.heartbeatAccepted &&
+        latest.observation(latestNow) != snapshot.observation(snapshotNow)) return;
   }
 
 
@@ -1196,26 +1217,11 @@ void run() {
   liveConnected = locker::live::connected.load();
   hinted = locker::live::wake.exchange(false);
 #endif
-  if (locker::live::pollDue(millis() - lastPoll, liveConnected, pendingReport, hinted)) {
-
-    lastPoll =
-      millis();
-
-
-    if (
-      pendingReport
-    ) {
-
-      report();
-    }
-    else if (
-      diagnostics.canPoll(storageReady) && !otaHealthGateOpen()
-    ) {
-
-      poll();
-    }
+  if (!pendingReport && !reportBlocked &&
+      locker::live::pollDue(millis() - lastPoll, liveConnected, false, hinted)) {
+    lastPoll = millis();
+    if (diagnostics.canPoll(storageReady) && !otaHealthGateOpen()) poll();
   }
-
 
   if (!otaHealthGateOpen() && actuator->outputState() == locker::OutputState::Inactive)
     otaPoll(storageReady, pendingReport || reportBlocked, WiFi.status() == WL_CONNECTED,

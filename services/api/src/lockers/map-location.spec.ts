@@ -1,3 +1,6 @@
+import type { Request } from 'express';
+import { createHash } from 'node:crypto';
+import { customerInventoryScope, inventoryWhere, prototypeBookingCredentials, prototypeInventoryInvite } from './inventory-visibility';
 import { PublicLockersController } from './public-lockers.controller';
 import { mapLocation } from './map-location';
 import { LockersService } from './lockers.service';
@@ -20,15 +23,20 @@ describe('locker map locations', () => {
     const service = new LockersService({ locker: { findMany } } as unknown as PrismaService, {} as RedisCacheService);
     await expect(service.discover()).resolves.toEqual([]);
     expect(findMany).toHaveBeenCalledWith({
-      where: { isActive: true, mapPublished: true, latitude: { not: null }, longitude: { not: null } },
+      where: { isActive: true, AND: inventoryWhere('public'), latitude: { not: null }, longitude: { not: null } },
       select: { id: true, code: true, displayName: true, location: true, latitude: true, longitude: true }, orderBy: { code: 'asc' },
     });
   });
-  it('never returns unpublished coordinates from the old availability cache', async () => {
-    const row = { id: 'id', code: 'code', location: 'location', isActive: true, createdAt: new Date(), updatedAt: new Date() };
-    const cache = { get: jest.fn().mockResolvedValue([{ ...row, latitude: 1, longitude: 2, mapPublished: false }]) };
-    const service = new LockersService({} as PrismaService, cache as unknown as RedisCacheService);
-    await expect(service.checkAvailability({ startTime: '2030-01-01T10:00:00Z', endTime: '2030-01-01T11:00:00Z' })).resolves.toEqual([row]);
+  it('checks inventory visibility on a legacy cache hit and projects no coordinates', async () => {
+    const cache = { get: jest.fn().mockResolvedValue(['busy']) };
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new LockersService({ locker: { findMany } } as unknown as PrismaService, cache as unknown as RedisCacheService);
+    await expect(service.checkAvailability({ startTime: '2030-01-01T10:00:00Z', endTime: '2030-01-01T11:00:00Z' })).resolves.toEqual([]);
+    expect(cache.get).toHaveBeenCalledWith(expect.stringContaining('availability:v3'));
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { isActive: true, AND: inventoryWhere('public'), id: { notIn: ['busy'] } },
+    }));
+    expect(findMany.mock.calls[0][0].select).not.toHaveProperty('latitude');
   });
 });
 
@@ -46,7 +54,7 @@ it('reads authoritative availability for both free and taken lockers without Red
     {} as RedisCacheService,
   );
   const startTime = '2030-01-01T10:00:00Z', endTime = '2030-01-01T11:00:00Z';
-  await expect(service.checkAvailability({ startTime, endTime, includeUnavailable: 'true' }))
+  await expect(service.checkAvailability({ startTime, endTime }, 'public', true))
     .resolves.toEqual([{ ...free, available: true }, { ...taken, available: false }]);
   expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
     select: expect.objectContaining({
@@ -66,9 +74,36 @@ it('negotiates version 2 even for empty inventory and preserves the legacy array
   const checkAvailability = jest.fn().mockResolvedValue([]);
   const controller = new PublicLockersController({ checkAvailability } as unknown as LockersService);
   const query = { startTime: '2030-01-01T10:00:00Z', endTime: '2030-01-01T11:00:00Z' };
-  await expect(controller.checkAvailability(query, 'application/vnd.lockerreserve.availability.v2+json'))
+  const req = { secure: true } as Request;
+  await expect(controller.checkAvailability(query, req, 'application/vnd.lockerreserve.availability.v2+json'))
     .resolves.toEqual({ version: 2, lockers: [] });
-  expect(checkAvailability).toHaveBeenLastCalledWith({ ...query, includeUnavailable: 'true' });
-  await expect(controller.checkAvailability(query)).resolves.toEqual([]);
-  expect(checkAvailability).toHaveBeenLastCalledWith(query);
+  expect(checkAvailability).toHaveBeenLastCalledWith(query, 'public', true);
+  await expect(controller.checkAvailability({ ...query, ...{ includeUnavailable: 'true' } }, req)).resolves.toEqual([]);
+  expect(checkAvailability).toHaveBeenLastCalledWith({ ...query, includeUnavailable: 'true' }, 'public', false);
+});
+
+it('requires a TLS request and an unexpired scoped staging invite', () => {
+  const invite = 'A'.repeat(43);
+  const env = process.env;
+  process.env = { ...env, STAGING_CONFIG_FILE: 'fixture',
+    STAGING_PROTOTYPE_INVITE_SHA256: createHash('sha256').update(invite).digest('hex'),
+    STAGING_PROTOTYPE_INVITE_UNTIL: new Date(Date.now() + 60_000).toISOString() };
+  try {
+    expect(customerInventoryScope(false, invite)).toBe('public');
+    expect(customerInventoryScope(true, 'B'.repeat(43))).toBe('public');
+    expect(customerInventoryScope(true, invite)).toBe('prototype');
+    process.env.STAGING_PROTOTYPE_INVITE_UNTIL = new Date(Date.now()).toISOString();
+    expect(customerInventoryScope(true, invite)).toBe('public');
+    delete process.env.STAGING_CONFIG_FILE;
+    expect(customerInventoryScope(true, invite)).toBe('public');
+  } finally { process.env = env; }
+});
+
+it('keeps the prototype invite distinct from the reservation owner proof', () => {
+  const invite = 'B'.repeat(43), proof = 'A'.repeat(43);
+  const bearer = `Bearer ${proof}`;
+  expect(prototypeInventoryInvite(bearer)).toBeUndefined();
+  expect(prototypeInventoryInvite(`LockerPrototype ${invite}`)).toBe(invite);
+  expect(prototypeBookingCredentials(bearer)).toEqual({ owner: bearer });
+  expect(prototypeBookingCredentials(`LockerPrototype ${proof}.${invite}`)).toEqual({ owner: bearer, invite });
 });

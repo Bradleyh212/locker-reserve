@@ -40,47 +40,13 @@ At the earlier checkpoint, physical evidence covered the iPhone reservation card
 
 ## Mac verification commands
 
-Run from the repository root with Node 24, Docker Desktop running and unused loopback ports 55440, 56390, 58080, 58443, 8193 and 47890. Use a new Compose project for the simulated device tests. The database URLs below point only to disposable test data.
+Run from the repository root with Node 24, local Docker Desktop, Homebrew's `libpq` and `coreutils`, and free loopback ports 55440, 56390, 58080, 58443, 8193 and 47890. The web build needs access to Google Fonts. Each browser suite uses its package's locked Playwright CLI to install the matching Chromium before testing.
 
 ```sh
-docker info >/dev/null
-(cd services/api && npm ci)
-python3 scripts/staging/test-local.py --build
-sh scripts/test-reservation-e2e.sh --ci
-python3 scripts/test-dev-supervisor.py
+sh scripts/test-pr38-mac.sh
 ```
 
-For the build-94 shell rehearsal, install the PostgreSQL client and GNU sha256sum if missing (`brew install libpq coreutils`). Run the device, payment-publication, HTTP and WSS suites against a separate database in an ephemeral project.
-
-```sh
-(
-  set -eu
-  project="locker-mobile-review-$$"
-  root="$PWD"
-  compose() { docker compose -p "$project" -f "$root/infra/test/reservation-compose.yml" "$@"; }
-  trap 'compose down --volumes' EXIT
-  compose up -d --wait
-  compose exec -T postgres createdb -U ci locker_ci
-  export PATH="$(brew --prefix libpq)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"
-  export PGPORT=55440 NODE_ENV=test RUN_DEVICE_DB_TESTS=1 DEVICE_MAX_PULSE_MS=5000
-  export DATABASE_URL='postgresql://ci:ci@127.0.0.1:55440/locker_ci?schema=public'
-  export REDIS_URL='redis://127.0.0.1:56390' JWT_SECRET='ci-only-fixture-signing-secret-32-characters'
-  export STRIPE_SECRET_KEY='sk_test_ci_fixture' STRIPE_WEBHOOK_SECRET='whsec_ci_fixture'
-  sh scripts/staging/test-build94-upgrade.sh
-  cd services/api
-  npx --no-install prisma generate
-  npx --no-install prisma migrate deploy
-  npm test -- --ci --runInBand
-  npm run test:e2e -- --ci --runInBand
-)
-```
-
-Browser builds use the existing Playwright loopback ports and mocked APIs. The normal web build needs access to Google Fonts.
-
-```sh
-(cd services/web && npm ci && NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_ci_fixture npm run build && npx --no-install playwright install chromium && npm run test:web)
-(cd services/mobile && npm ci && npx --no-install playwright install chromium && npm run test:e2e)
-```
+The command runs the supervisor tests, isolated staging build, migration and backup/restore rehearsal, reservation integration, API/HTTP/WSS/SSE checks and both browser suites. The two database projects that use the same ports run sequentially. Independent suites continue after a failure. The summary and per-suite logs are saved under `.local-dev/pr38-mac.*`. A failed prerequisite marks its dependents SKIPPED with the reason. Any required failure or skip makes the command exit nonzero.
 
 For clean native generation without overwriting existing Xcode signing work, create a disposable copy of the mobile sources. This includes current uncommitted source files and excludes ignored native builds and environment files.
 
@@ -193,3 +159,62 @@ services/web/app/reservations/page.tsx
 services/web/tests/booking.spec.ts
 services/web/tests/digital-key.spec.ts
 ```
+
+## PR #38 remediation handover
+
+The following supersedes the earlier private-staging discovery, release-order and commit-scope notes. The remediation targets `feature/mobile-ui-integration` in PR #38.
+
+- Customer discovery, both availability formats and new customer holds share a server publication rule. Review which ordinary lockers are intentionally published before rollout. Verification inventory and the enrolled prototype stay private. The existing JWT-guarded administrator inventory and booking tools still have supervisory access.
+- An optional staging-only invite grants visibility and new customer holds for the enrolled prototype. The operator supplies it via the native Settings screen. The private staging configuration accepts `STAGING_PROTOTYPE_INVITE_SHA256` and `STAGING_PROTOTYPE_INVITE_UNTIL` (an ISO UTC timestamp). The API uses the Authorization header for the invite so the existing Caddy redaction applies. The on-device pin can stay grey during a transient refresh failure until the verified visibility expires. Ownership of an existing hold or payment still uses the durable reservation proof. The invite cannot arm customer unlock.
+- The legacy availability shape remains an available-only array. The v2 Accept header negotiates expanded results. The API derives the door and unlock deadlines independently, and My Locker verifies the current receipt before opening the archive.
+- Device presence, door and output age separately. The additive observation-clock migration preserves source-order watermarks while bounding freshness by server receipt. New firmware preserves normal reed debounce, reports legitimate UNKNOWN, and prioritizes the journaled command result after cutoff. A late output edge cannot replace a newer applied reading.
+
+### Verified Mac results
+
+All **26 of 26 stages passed** in the consolidated Mac run. Individual logs are retained locally in `.local-dev/pr38-mac.Vb9m7Z`.
+
+| Verification | Result |
+|---|---|
+| Reservation integration | 114/114 tests across 3 suites. All 9 reservation environment guard tests passed. |
+| API unit and HTTP/WSS fixtures | 78/78 Jest tests across 17 suites. The API script pretest passed 15 tests and deferred one database publication case to its dedicated run. |
+| Device/database integration | 44/44 tests across 4 suites. Firmware publication passed 2/2, including the deferred database case. |
+| Live transport and API smoke | WSS/SSE loopback benchmark 1/1 and API HTTP smoke 2/2. |
+| Mobile | 37/37 unit tests and 12/12 Playwright tests. TypeScript and lint passed. |
+| Web | 58/58 Playwright tests and production build passed. |
+| Development supervisor | 9/9 tests. |
+| Database and staging rehearsal | All 18 migrations, fresh install, incremental upgrade, preservation checks, build-94 upgrade, HTTPS controls, paired backup/restore, migration rerun and container replacement passed. |
+
+The reservation suite verifies the 15-second door expiry, an unchanged prototype hold and deadline after invite expiry, rejection of new private bookings with the expired invite, and rejection of forwarded HTTPS from an untrusted peer.
+
+Earlier local verification also covered firmware host tests, ESP32 example and cloud builds, USB enrollment, both OTA image size and SHA-256 checks, and mobile JavaScript export for iOS, Android and web. Hosted CI, staging rollout, iPhone verification with the scoped invite and physical telemetry acceptance are pending.
+
+Use Node 24, Arduino CLI 1.5.1 (the CI pin), Arduino-ESP32 3.3.12 for the classic ESP32 and a C++17 host compiler. The generic OTA images use the enrolled NVS identity and existing command journal. Build 111 needs a newer **dashboard/WSS** release from the successful protected-main build. The following commands compile verification images only. The build argument here is for a local fixture. Use the protected-main run number for release and confirm it is greater than the installed build.
+
+```sh
+sh firmware/scripts/run-host.sh
+export ARDUINO_BUILD_CACHE_PATH="$(mktemp -d /tmp/locker-arduino.XXXXXX)"
+python3 scripts/ci-firmware.py
+ota_check=$(mktemp -d /tmp/locker-ota.XXXXXX)
+python3 scripts/ota-build.py --build 112 --output "$ota_check/standard"
+python3 scripts/ota-build.py --dashboard --wss --build 112 --output "$ota_check/dashboard"
+(cd "$ota_check/standard" && shasum -a 256 -c SHA256SUMS)
+(cd "$ota_check/dashboard" && shasum -a 256 -c SHA256SUMS)
+```
+
+### Authorized deployment order
+
+1. Run the Mac gates and review green PR CI for the complete change. Obtain separate approval for the protected-main squash merge and staging release. Use the successful main build and its exact SHA. Close any OTA window and customer pilot using the established controller, verify the paired database and firmware backup with an isolated restore, and reconcile unresolved commands before bench work. Keep customer pulse at zero.
+2. Synchronize the root-owned deployment checkout to the approved main SHA. Compare the database migration history with the release. Add only the actual pending migrations to `/etc/locker-staging/cd-migrations/<full SHA>` in order. For an installation on the pre-PR #38 schema this PR adds:
+
+   ```text
+   20261210000000_locker_map_locations
+   20261211000000_locker_display_name
+   20261212000000_observation_source_clocks
+   ```
+
+3. Verify the main publisher's API, web and migrator digests. Use the existing manual **CI → deploy_staging** workflow and approve the staging environment for that SHA. The controller takes a backup, migrates, then deploys API and web. Verify health, signed test webhook delivery, booking recovery, v2/legacy visibility, and Build 111 heartbeat, WSS and dashboard SSE. Confirm the customer pulse remains zero. Keep the established allowlist and private Caddy mount.
+4. If native prototype testing is scheduled, create a 32-byte random base64url invite, record its SHA-256 and an expiry in the existing private staging API JSON, and apply it through the approved current-image API recreation (`sudo python3 /opt/lockerreserve-cd/scripts/staging/maintenance.py realtime-apply`). Deliver the invite privately. The native tester enters it in Settings. Check Map, List and picker for the same future interval, test PaymentSheet, and check paid recovery and read-only digital keys before distributing the mobile update. Verify the prototype is absent without the invite.
+5. After separate OTA approval, verify the dashboard/WSS artifact's SHA-256, build number and device enrollment. Open the supervised OTA window, verify both pulse ceilings are zero, and approve the device-specific release. Confirm the validated boot, connected WSS, accepted heartbeat and independent door and output readings, then close the OTA window. With the **12 V solenoid supply disconnected**, use the existing supervised administrator bench procedure for output checks. Compare GPIO/serial transition and cutoff times, applied and historical WSS counts, and dashboard updates. Confirm the journaled result and verified disarm. Keep the customer pilot disabled.
+6. For a rollback, use the approved application image rollback with the additive schema retained. If a release would restore open private-inventory behavior, keep customer traffic isolated until corrected. An already validated firmware reversion requires a reviewed higher-number recovery build via the supervised OTA path, with the device identity and journal intact.
+
+Use the [staging CD runbook](../staging-cd.md) and [supervised OTA runbook](../embedded/supervised-ota.md) for operator commands and rollback recovery. Update `STATUS.md` where project status is kept after each verified gate. Record the PR head and main SHA, integration/browser outcomes, deployed digests and migrations, and measured device behavior separately.

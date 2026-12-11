@@ -23,7 +23,7 @@ run('exec','-T','db','createdb','-U','locker','staging_upgrade_fixture')
 source = root/'services/api/prisma'
 new_migration = '20261116000000_customer_command_access'
 migrations = sorted(p for p in (source/'migrations').iterdir() if p.is_dir())
-if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window', '20261204000000_heartbeat_observation_time', '20261205000000_firmware_hint', '20261205010000_output_observation', '20261205020000_firmware_input_digest', '20261210000000_locker_map_locations', '20261211000000_locker_display_name']:
+if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window', '20261204000000_heartbeat_observation_time', '20261205000000_firmware_hint', '20261205010000_output_observation', '20261205020000_firmware_input_digest', '20261210000000_locker_map_locations', '20261211000000_locker_display_name', '20261212000000_observation_source_clocks']:
     raise SystemExit('Review migration fixture baseline for changed history')
 with tempfile.TemporaryDirectory(prefix='staging-migrations-') as directory:
     target = Path(directory)
@@ -82,7 +82,7 @@ INSERT INTO "CustomerReservationAccess" ("reservationId","tokenHash","paymentInt
         raise SystemExit('Prototype backfill or coordinate privacy changed')
     if json.loads(sql(snapshot)) != before:
         raise SystemExit('Migration altered fixture history or payment proof')
-    if sql("""SELECT COUNT(*) FROM "LockerDevice" WHERE id='upgrade-fixture' AND "heartbeatObservedAt" IS NULL;""") != '1':
+    if sql("""SELECT COUNT(*) FROM "LockerDevice" WHERE id='upgrade-fixture' AND "heartbeatObservedAt" IS NULL AND "doorSourceAt" IS NULL AND "outputSourceAt" IS NULL;""") != '1':
         raise SystemExit('Existing device acquired an invented heartbeat timestamp')
     if sql('SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;') != str(len(migrations)):
         raise SystemExit('Unexpected migration history')

@@ -33,7 +33,6 @@ import {
   timeLabel,
   validSlot,
 } from "./model";
-import { visibleInDiscovery } from "./live-availability";
 import { useSession } from "./session";
 import { c } from "./ui";
 import { useSaved } from "./saved";
@@ -84,7 +83,7 @@ onHeightChange,
   const lockers = (demo ? catalog : liveAvailability.rows).filter((locker) =>
     !demo && location === testLockerLocation
       ? locker.id === testLockerId
-      : locker.location === location && (demo || visibleInDiscovery(locker))
+      : locker.location === location
   );
   const rows = demo ? available(slot, bookings).filter((locker) => locker.location === location)
     : lockers.filter((locker) => availabilityState(locker.id, lockers, known, owned) === "available");

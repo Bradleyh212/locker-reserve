@@ -24,10 +24,11 @@ type Readiness = {
   serverNow: string;
   available: boolean;
   code: string;
+  authorizationValidUntil?: string | null;
   unlockMode?: "PHYSICAL";
   retryAt?: string;
   commands: Command[];
-  door: null | { state: string; observedAt: string | null; fresh: boolean };
+  door: null | { state: string; observedAt: string | null; expiresAt?: string | null; fresh: boolean };
 };
 const labels: Record<string, string> = {
   PENDING: "Request accepted",
@@ -50,6 +51,8 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     [saved, setSaved] = useState(false);
   const [lastRequest, setLastRequest] = useState<Command | null>(null);
   const validUntil = useRef(0);
+  const doorUntil = useRef(0);
+  const authorizationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const freshnessTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const { lockerId, startTime, endTime } = record.reservation!;
   const busy = useRef(false),
@@ -72,7 +75,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
         signal: AbortSignal.timeout(8000),
       },
     );
-    const data = await response.json();
+    const data: Readiness & { message?: string | string[] } = await response.json();
     if (!response.ok)
       throw new Error(
         getApiErrorMessage(data, "Could not verify the digital key."),
@@ -108,18 +111,27 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     const newest = command ?? data.commands?.[0];
     const resolved = Array.isArray(data.commands) && (!newest ||
       ["OUTPUT_PULSE_COMPLETED", "REJECTED", "FAILED", "EXPIRED"].includes(newest.status));
-    validUntil.current = requestedAt + Math.min(5000, Date.parse(endTime) - Date.parse(data.serverNow));
+    const server = Date.parse(data.serverNow);
+    const bound = (value?: string | null) => value ? requestedAt + Date.parse(value) - server : 0;
+    doorUntil.current = bound(data.door?.expiresAt);
+    validUntil.current = Math.min(bound(data.authorizationValidUntil), requestedAt + Date.parse(endTime) - server, doorUntil.current);
+    const now = performance.now();
+    const doorVerified = data.door?.fresh === true && !!data.door.observedAt &&
+      Number.isFinite(Date.parse(data.door.observedAt)) && now < doorUntil.current;
     const available = data.available === true && (local || pilot) && resolved &&
       data.code === "READY" && data.paymentState === "SUCCEEDED" &&
-      data.door?.fresh === true && data.door.state === "CLOSED" &&
-      (local || Number.isFinite(Date.parse(data.door.observedAt))) &&
-      Date.parse(startTime) <= Date.parse(data.serverNow) && performance.now() < validUntil.current;
+      doorVerified && data.door?.state === "CLOSED" &&
+      Date.parse(startTime) <= server && now < validUntil.current;
     setState({ ...data, available });
     setLastRequest(command);
     clearTimeout(freshnessTimer.current);
-    const remaining = requestedAt + 5000 - performance.now();
-    setVerified(remaining > 0);
-    freshnessTimer.current = setTimeout(() => setVerified(false), Math.max(0, remaining));
+    clearTimeout(authorizationTimer.current);
+    setVerified(doorVerified);
+    if (doorVerified)
+      freshnessTimer.current = setTimeout(() => setVerified(false), Math.ceil(doorUntil.current - now));
+    if (available)
+      authorizationTimer.current = setTimeout(() => setState(prev => prev && { ...prev, available: false }),
+        Math.ceil(validUntil.current - now));
     setError("");
   }, [id, creationKey, headers, lockerId, startTime, endTime]);
   useEffect(() => {
@@ -149,10 +161,8 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     void poll();
     const timer = setInterval(() => void poll(), 3000);
     const visible = () => {
-      if (document.visibilityState === "visible") {
-        setVerified(false);
-        void poll();
-      }
+      stale();
+      if (document.visibilityState === "visible") void poll();
     };
     const stale = () => {
       setVerified(false);
@@ -165,6 +175,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
       stopped = true;
       invalidate();
       clearTimeout(freshnessTimer.current);
+      clearTimeout(authorizationTimer.current);
       clearInterval(timer);
       window.removeEventListener("focus", visible);
       window.removeEventListener("offline", stale);
@@ -215,7 +226,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     }
   }
   function prepare() {
-    if (busy.current || !verified || !state?.available) return;
+    if (busy.current || !verified || !state?.available || performance.now() >= validUntil.current) return;
     const current =
       getPendingHolds().find((r) => r.requestKey === creationKey) ?? record;
     const key =

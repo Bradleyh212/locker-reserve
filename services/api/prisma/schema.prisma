@@ -88,8 +88,10 @@ model LockerDevice {
   lastSeen DateTime?
   heartbeatObservedAt DateTime?
   doorObservedAt DateTime?
+  doorSourceAt DateTime?
   doorState String @default("UNKNOWN")
   outputObservedAt DateTime?
+  outputSourceAt DateTime?
   outputState String @default("INACTIVE")
   firmwareVersion String @default("unknown")
   actuationEnabled Boolean @default(false)

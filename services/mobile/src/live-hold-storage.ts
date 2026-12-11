@@ -1,9 +1,10 @@
+import { prototypeInvite } from "./prototype-invite";
 import { clearableReceipt } from "./live-checkout-state";
 import { fetch as expoFetch } from "expo/fetch";
 import { Platform } from "react-native";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
-import { holdRequest, ownedRequest, parseDraft, stagingCheckout, physicalId, localBase, uuid, submitHold, tokenFromBytes, validTerms, type Draft, type Terms, type Snapshot } from "./live-hold-contract";
+import { holdRequest, ownedRequest, parseDraft, readReceiptArchive, stagingCheckout, physicalId, localBase, uuid, submitHold, tokenFromBytes, validTerms, type ArchivedReceipt, type Draft, type Terms, type Snapshot } from "./live-hold-contract";
 
 function storageKey() {
   return base().replace(/\/$/, "") === localBase
@@ -49,7 +50,7 @@ async function prepareDraft(terms: Terms): Promise<Draft> {
   return d;
 }
 export function requestHold(d: Draft, operation: "create" | "recover" | "cancel", id?: string) {
-  return holdRequest(base(), d, operation, id, expoFetch);
+  return holdRequest(base(), d, operation, id, expoFetch, prototypeInvite());
 }
 // Only explicitly clear a freshly recovered terminal, unpaid, unbound receipt.
 export async function discardTerminal(d: Draft, s: Snapshot) {
@@ -60,8 +61,6 @@ export async function discardTerminal(d: Draft, s: Snapshot) {
   await SecureStore.deleteItemAsync(storageKey(), options);
 }
 
-
-type ArchivedReceipt = { draft: Draft; id: string; previous: string | null };
 
 async function archiveReceipt(draft: Draft, id: string) {
   const index = storageKey() + ".history";
@@ -77,33 +76,28 @@ async function archiveReceipt(draft: Draft, id: string) {
     if (await SecureStore.getItemAsync(index, options) !== draft.key)
       throw Error("Reservation history could not be verified");
   }
+  const lookup = index + ".by-id." + id;
+  const rawDraft = JSON.stringify(draft);
+  await SecureStore.setItemAsync(lookup, rawDraft, options);
+  if (await SecureStore.getItemAsync(lookup, options) !== rawDraft)
+    throw Error("Reservation lookup could not be verified");
   await SecureStore.deleteItemAsync(storageKey(), options);
 }
 
 export async function loadArchivedReceipts(stopAtId?: string) {
   const index = storageKey() + ".history";
-  const entries: ArchivedReceipt[] = [];
-  const seen = new Set<string>();
-  let pointer = await SecureStore.getItemAsync(index, options);
-  while (pointer) {
-    if (!uuid.test(pointer) || seen.has(pointer)) throw Error("Invalid reservation history");
-    seen.add(pointer);
-    const raw = await SecureStore.getItemAsync(index + "." + pointer, options);
-    if (!raw) throw Error("Reservation history unavailable");
-    const entry = JSON.parse(raw) as ArchivedReceipt;
-    const draft = parseDraft(JSON.stringify(entry.draft));
-    if (draft.key !== pointer || !uuid.test(entry.id) ||
-        (entry.previous !== null && !uuid.test(entry.previous))) throw Error("Invalid reservation history");
-    entries.push({ ...entry, draft });
-    if (entry.id === stopAtId) break;
-    pointer = entry.previous;
-  }
-  return entries;
+  const head = await SecureStore.getItemAsync(index, options);
+  return readReceiptArchive(head, key => SecureStore.getItemAsync(index + "." + key, options), stopAtId);
 }
 
-export async function loadReservationDraft(id: string) {
-  const archived = (await loadArchivedReceipts(id)).find((entry) => entry.id === id);
-  return archived?.draft ?? await loadDraft();
+export async function loadArchivedDraft(id: string) {
+  if (!uuid.test(id)) return null;
+  try {
+    const raw = await SecureStore.getItemAsync(storageKey() + ".history.by-id." + id, options);
+    if (raw) return parseDraft(raw);
+  } catch { /* Fall back to the original linked archive. */ }
+  const { entries } = await loadArchivedReceipts(id);
+  return entries.find(entry => entry.id === id)?.draft ?? null;
 }
 
 export async function beginLiveCheckout(terms?: Terms) {

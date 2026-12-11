@@ -30,7 +30,7 @@ Choose **Settings → Connected API → Discover**. Only the device network used
 
 | Customer contract | Mobile behavior |
 |---|---|
-| GET /public/lockers/availability | Sends ISO startTime and endTime. Reads id, code and location. Filters locally by building or locker code. Supports disconnected, timeout, empty and access-denied states. |
+| GET /public/lockers/availability | Sends ISO startTime and endTime. Negotiates v2, then uses the inventory the server authorizes. Searches by building or locker code. Supports disconnected, timeout, empty and access-denied states. |
 | POST /public/reservations/hold; GET /public/reservations/recovery and /:id; POST /:id/cancel | The native app writes the ownership proof and creation UUID to SecureStore before creating a hold. Recovery preserves the original expiry. |
 | POST /public/payments/create-intent | The native checkout footer opens Stripe PaymentSheet on staging with a test publishable key. An authenticated reservation read establishes payment status. |
 | GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. Staging submission requires an eligible paid reservation and an explicitly supervised API pilot for the enrolled physical locker. Standard staging stays read-only. |
@@ -39,7 +39,7 @@ The app keeps live receipts in SecureStore and retrieves their server state indi
 
 ## Native test payments on iPhone
 
-Set these values in `services/mobile/.env.local` and restart Metro. Use the publishable key from the same Stripe test account as the existing staging API. Store only the publishable Stripe key in the mobile environment.
+Set these values in `services/mobile/.env.local` and restart Metro. Use the publishable key from the same Stripe test account as the existing staging API. Use only a Stripe publishable key in the mobile environment. Request a short-lived prototype invite from the staging operator and enter it in **Settings → Staging prototype → Use invite**. It is held in memory for the app session. Existing bookings still recover from their stored receipt after the invite expires.
 
 ```dotenv
 EXPO_PUBLIC_API_BASE_URL=https://staging.lockerreserve.com/api

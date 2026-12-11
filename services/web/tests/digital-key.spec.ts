@@ -40,6 +40,8 @@ async function setup(page: Page, blocked = false) {
     allow: true,
     door: "CLOSED",
     fresh: true,
+    doorAgeMs: 0,
+    authorizationMs: 5000,
     pause: null as Promise<void> | null,
     reads: 0,
     recoveryReads: 0,
@@ -86,8 +88,10 @@ async function setup(page: Page, blocked = false) {
         if (p.endsWith("/access")) {
           state.reads++;
           if (state.fail) return route.abort();
+          const now = Date.now();
           const data = {
-            serverNow: new Date().toISOString(),
+            serverNow: new Date(now).toISOString(),
+            authorizationValidUntil: new Date(now + state.authorizationMs).toISOString(),
             paymentState: reservation.paymentState,
             available:
               state.allow &&
@@ -102,7 +106,8 @@ async function setup(page: Page, blocked = false) {
             commands: [...state.commands.values()],
             door: {
               state: state.door,
-              observedAt: new Date().toISOString(),
+              observedAt: new Date(now - state.doorAgeMs).toISOString(),
+              expiresAt: new Date(now + 15000 - state.doorAgeMs).toISOString(),
               fresh: state.fresh,
             },
           };
@@ -371,4 +376,17 @@ test("a delayed booking refresh cannot overwrite the latest unlock idempotency k
     storageKey,
   );
   expect(rows[0].unlockRequestKey).toBe(latest);
+});
+
+
+test("the web key expires authorization before the door observation, then shows UNKNOWN", async ({ page }) => {
+  const state = await setup(page);
+  state.doorAgeMs = 12800;
+  state.authorizationMs = 1000;
+  await page.goto("/book");
+  await expect(unlock(page)).toBeEnabled();
+  await expect(unlock(page)).toBeDisabled({ timeout: 1800 });
+  await expect(page.getByText("CLOSED", { exact: true })).toBeVisible();
+  await expect(page.getByText("UNKNOWN", { exact: true })).toBeVisible({ timeout: 1800 });
+  expect(state.posts).toHaveLength(0);
 });

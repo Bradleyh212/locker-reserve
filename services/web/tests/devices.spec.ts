@@ -54,6 +54,7 @@ async function setup(
     posts: [] as unknown[],
     reads: 0,
     pause: null as Promise<void> | null,
+    pauseSnapshot: null as Promise<void> | null,
   };
   // Intercept every off-origin request. Tests never forward to a real API/locker.
   await page.route(
@@ -72,9 +73,13 @@ async function setup(
       }
       if (p === "/v1/admin/devices") {
         state.reads++;
+        const body = JSON.stringify(state.devices);
+        const pause = state.pauseSnapshot;
+        state.pauseSnapshot = null;
+        if (pause) await pause;
         return route.fulfill({
           status: state.bad ? 503 : 200,
-          json: state.bad ? {} : state.devices,
+          json: state.bad ? {} : JSON.parse(body),
           headers:
             state.serverTime === null
               ? {}
@@ -270,7 +275,8 @@ test("one poll updates card and open drawer; failure disables controls and readi
 test("keeps fresh readings through a browser failure and expires the door independently", async ({page}) => {
   const stamp = Date.now();
   const device = { ...fixture(1), snapshotAtMs: stamp, freshnessMs: 15000,
-    lastSeen: new Date(stamp).toISOString(), doorObservedAt: new Date(stamp - 9000).toISOString(), doorFresh: true };
+    lastSeen: new Date(stamp).toISOString(), doorObservedAt: new Date(stamp - 9000).toISOString(), doorFresh: true,
+    outputObservedAt: new Date(stamp - 11100).toISOString(), outputFresh: true };
   const state = await setup(page, [device]);
   await page.clock.install();
   await page.goto("/lockers");
@@ -281,9 +287,13 @@ test("keeps fresh readings through a browser failure and expires the door indepe
   await page.clock.fastForward(3100);
   await expect(panel.getByText("Last reported closed", {exact:true})).toBeVisible();
   await expect(panel.getByRole("spinbutton")).toHaveCount(0);
-  await page.clock.fastForward(3100);
-  await expect(panel.getByText("Last reported online", {exact:true})).toBeVisible();
-  await expect(panel.getByRole("region",{name:"Live device status"}).getByText("Unknown", {exact:true})).toHaveCount(1);
+  await page.clock.fastForward(1100);
+  const status = panel.getByRole("region", { name: "Live device status" });
+  await expect(status.getByText("Unknown", { exact: true })).toHaveCount(1);
+  await expect(status.getByText("Last reported closed", { exact: true })).toBeVisible();
+  await page.clock.fastForward(2000);
+  await expect(status.getByText("Last reported online", {exact:true})).toBeVisible();
+  await expect(status.getByText("Unknown", {exact:true})).toHaveCount(2);
   await page.clock.fastForward(9500);
   await expect(panel.getByText("No fresh heartbeat")).toBeVisible();
   expect(state.posts).toEqual([]);
@@ -874,6 +884,8 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   await page.addInitScript(() => {
     class FixtureSource {
       onmessage?: (event: MessageEvent) => void;
+      onopen?: () => void;
+      open = () => { this.readyState = 1; this.onopen?.(); };
       onerror?: () => void;
       receive = (e: Event) => this.onmessage?.(new MessageEvent('message', { data: (e as CustomEvent).detail }));
       static readonly CONNECTING = 0;
@@ -886,10 +898,12 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
       constructor() {
         window.addEventListener('fixture-live', this.receive);
         window.addEventListener('fixture-offline', this.lost);
+        window.addEventListener('fixture-open', this.open);
       }
       close() {
         window.removeEventListener('fixture-live', this.receive);
         window.removeEventListener('fixture-offline', this.lost);
+        window.removeEventListener('fixture-open', this.open);
       }
     }
     Object.defineProperty(window, 'EventSource', { value: FixtureSource });
@@ -914,6 +928,18 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   if (process.env.RUN_REALTIME_BENCH === "1") console.log("Browser fixture SSE receipt to rendered door (ms)", renderMs);
   await expect(card(page).getByText('Open', {exact:true})).toBeVisible();
   expect(state.reads).toBe(reads + 1);
+  let resume!: () => void;
+  state.pauseSnapshot = new Promise<void>(resolve => { resume = resolve; });
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'devices'})));
+  await expect.poll(() => state.reads).toBe(reads + 2);
+  state.devices[0].doorState = 'CLOSED';
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'devices'})));
+  resume();
+  await expect(card(page).getByText('Closed', {exact:true})).toBeVisible();
+  expect(state.reads).toBe(reads + 3);
+  state.devices[0].doorState = 'OPEN';
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'devices'})));
+  await expect(card(page).getByText('Open', {exact:true})).toBeVisible();
   // SSE can stay healthy while the snapshot GET fails. Reconcile via the
   // short retry interval even if the server sends no further invalidation.
   state.bad = true;
@@ -923,10 +949,8 @@ test('live invalidations coalesce and a reconnect repairs missed state without a
   await expect(card(page).getByText('Open', {exact:true})).toBeVisible({ timeout: 5500 });
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-offline',{detail:0})));
   await expect(page.getByText(/Reconnecting/)).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-offline',{detail:2})));
-  await expect(page.getByText(/Periodic updates/)).toBeVisible();
   state.devices[0].doorState = 'CLOSED';
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-live',{detail:'snapshot'})));
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-open')));
   await expect(card(page).getByText('Closed', {exact:true})).toBeVisible();
   await manage(page).click();
   const dialog = page.getByRole("dialog");

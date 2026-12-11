@@ -86,6 +86,7 @@ export default function DeviceDrawer({
         edge.state === "ACTIVE"
           ? "Solenoid output energized"
           : "Solenoid output inactive",
+      detail: edge.applied === false ? "Historical observation" : undefined,
       tone: edge.state === "ACTIVE" ? "warning" : "neutral",
     });
   const transition = snapshot?.transition;

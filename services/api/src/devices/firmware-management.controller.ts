@@ -102,9 +102,9 @@ export class FirmwareManagementController {
     });
     return {
       outputEvents: outputEvents.flatMap(event => {
-        const details = event.details as {at?: number; state?: string} | null;
+        const details = event.details as {at?: number; state?: string; applied?: boolean} | null;
         return details && Number.isSafeInteger(details.at) && ['ACTIVE','INACTIVE'].includes(details.state ?? '')
-          ? [{id:event.id, at:details.at!, state:details.state}] : [];
+          ? [{id:event.id, at:details.at!, state:details.state, applied:details.applied}] : [];
       }).sort((a,b) => b.at - a.at),
       installed: device.firmwareVersion,
       capable: !!family,

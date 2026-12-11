@@ -8,7 +8,7 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { ArrowLeft, LockKeyhole } from "lucide-react-native";
 import Svg, { Circle } from "react-native-svg";
 import { parseSnapshot, type Draft, type Snapshot } from "./live-hold-contract";
-import { beginLiveCheckout, discardTerminal, exclusive, loadDraft, loadReservationDraft, requestHold, requestOwned, localCustomerAccess } from "./live-hold-storage";
+import { beginLiveCheckout, discardTerminal, exclusive, loadDraft, loadArchivedDraft, requestHold, requestOwned, localCustomerAccess } from "./live-hold-storage";
 import { clearableReceipt, holdClock, holdRemaining, reservationLabel, liveReservationStatus, serverTime } from "./live-checkout-state";
 import { useHoldClock } from "./live-reservation-summary";
 import { c } from "./ui";
@@ -45,15 +45,24 @@ export default function LiveReservationPanel() {
     if (!quiet) { setBusy(true); setSnapshot(null); setMessage(""); }
     try {
       await exclusive(async () => {
-        const saved = id ? await loadReservationDraft(id) : await loadDraft();
-        setDraft(saved);
-        if (saved) {
+        async function recover(saved: Draft) {
           const observedAt = performance.now();
-          const result = await requestHold(saved, "recover");
-          if (id && result?.id !== id) throw Error("Reservation unavailable");
-          setSample(result ? { value: result, observedAt } : null);
-          if (!result) setMessage("No matching hold found. Recover again or explicitly retry the same request.");
+          const value = await requestHold(saved, "recover");
+          return { saved, value, observedAt };
         }
+        const current = await loadDraft().catch(error => {
+          if (!id) throw error;
+          return null;
+        });
+        let receipt = current ? await recover(current) : null;
+        if (id && receipt?.value?.id !== id) {
+          const archived = await loadArchivedDraft(id);
+          receipt = archived ? await recover(archived) : null;
+          if (receipt?.value?.id !== id) throw Error("Reservation unavailable");
+        }
+        setDraft(receipt?.saved ?? null);
+        setSample(receipt?.value ? { value: receipt.value, observedAt: receipt.observedAt } : null);
+        if (receipt && !receipt.value) setMessage("No matching hold found. Recover again or explicitly retry the same request.");
         setChecked(true);
       });
     } catch { setSnapshot(null); setMessage("Recovery unavailable. No new hold was sent. Retry recovery."); }

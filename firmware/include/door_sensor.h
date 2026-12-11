@@ -22,9 +22,16 @@ class DoorSensor {
         ++sequence_;
       }
       settling_ = false;
+      confirmedAt_ = now;
     }
   }
   DoorState state(std::uint32_t) const { return stable_; }
+  // During normal debounce, retain the previous observation at its original
+  // time. This display observation never substitutes for the raw safety veto.
+  DoorState observation(std::uint32_t now) const {
+    return now - confirmedAt_ <= 250 ? stable_ : DoorState::Unknown;
+  }
+  std::uint32_t confirmedAt() const { return confirmedAt_; }
   std::uint32_t sampledAt() const { return sampledAt_; }
   std::uint32_t edgeAt() const { return edgeAt_; }
   std::uint32_t stableAt() const { return stableAt_; }
@@ -39,6 +46,7 @@ class DoorSensor {
   bool initialized_ = false, settling_ = true, rawClosed_ = false;
   DoorState stable_ = DoorState::Unknown;
   std::uint32_t edgeAt_ = 0, stableAt_ = 0, sequence_ = 0;
+  std::uint32_t confirmedAt_ = 0;
   std::uint32_t changedAt_ = 0, sampledAt_ = 0;
 };
 }

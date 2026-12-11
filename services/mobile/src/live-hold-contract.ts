@@ -42,6 +42,39 @@ export function parseDraft(raw: string): Draft {
       typeof d.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(d.token)) throw Error("Invalid saved receipt");
   return d;
 }
+export type ArchivedReceipt = { draft: Draft; id: string; previous: string | null };
+
+export async function readReceiptArchive(
+  head: string | null, readEntry: (key: string) => Promise<string | null>, stopAtId?: string,
+) {
+  const entries: ArchivedReceipt[] = [];
+  const seen = new Set<string>();
+  let pointer = head;
+  let incomplete = false;
+  while (pointer) {
+    if (!uuid.test(pointer) || seen.has(pointer)) { incomplete = true; break; }
+    seen.add(pointer);
+    let entry: ArchivedReceipt | undefined;
+    try {
+      const raw = await readEntry(pointer);
+      if (raw) entry = JSON.parse(raw);
+    } catch { /* Retain receipts already loaded if an archive record cannot be decoded. */ }
+    if (!entry) { incomplete = true; break; }
+    try {
+      const draft = parseDraft(JSON.stringify(entry.draft));
+      if (draft.key !== pointer || !uuid.test(entry.id)) throw Error("Invalid reservation history");
+      entries.push({ id: entry.id, draft, previous: entry.previous });
+      if (entry.id === stopAtId) break;
+    } catch { incomplete = true; }
+    if (entry.previous !== null && (typeof entry.previous !== "string" || !uuid.test(entry.previous))) {
+      incomplete = true;
+      break;
+    }
+    pointer = entry.previous;
+  }
+  return { entries, incomplete };
+}
+
 export function parseSnapshot(value: unknown, d: Draft): Snapshot {
   const s = value as Snapshot;
   if (!s || typeof s.id !== "string" || !uuid.test(s.id) || s.lockerId !== d.terms.lockerId ||
@@ -73,7 +106,7 @@ export async function submitHold<T>(firstAttempt: boolean, create: () => Promise
 
 export async function ownedRequest<T>(
   base: string, draft: Draft, path: string, decode: (value: unknown) => T,
-  request: typeof fetch, options: { body?: object; key?: string; missing?: boolean } = {},
+  request: typeof fetch, options: { body?: object; key?: string; missing?: boolean; prototypeInvite?: string } = {},
 ) {
   const origin = base.replace(/\/$/, "");
   if (origin !== stagingBase && origin !== localBase) throw Error("Trusted API configuration required");
@@ -87,7 +120,8 @@ export async function ownedRequest<T>(
     const response = await request(origin + path, {
       method: options.body === undefined ? "GET" : "POST",
       headers: {
-        Authorization: `Bearer ${draft.token}`,
+        Authorization: options.prototypeInvite && origin === stagingBase && path === "/public/reservations/hold"
+          ? `LockerPrototype ${draft.token}.${options.prototypeInvite}` : `Bearer ${draft.token}`,
         "Content-Type": "application/json",
         ...(options.key ? { "Idempotency-Key": options.key } : {}),
       },
@@ -108,13 +142,14 @@ export async function ownedRequest<T>(
   } finally { clearTimeout(timer); }
 }
 
-export function holdRequest(base: string, draft: Draft, operation: "create" | "recover" | "cancel", id?: string, request = fetch) {
+export function holdRequest(base: string, draft: Draft, operation: "create" | "recover" | "cancel", id?: string, request = fetch, prototypeInvite?: string) {
   if (operation === "cancel" && (!id || !uuid.test(id))) throw Error("Invalid reservation");
   const route = operation === "create" ? "hold" : operation === "recover" ? "recovery" : `${id}/cancel`;
   return ownedRequest(base, draft, `/public/reservations/${route}`,
     (value) => parseSnapshot(value, draft), request, {
       key: draft.key,
       missing: operation === "recover",
+      prototypeInvite,
       ...(operation === "create" ? { body: draft.terms } : operation === "cancel" ? { body: {} } : {}),
     });
 }

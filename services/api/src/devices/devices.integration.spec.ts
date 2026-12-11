@@ -103,10 +103,10 @@ suite('device HTTP + PostgreSQL integration', () => {
     const start = { boot, at, seq: 1, output: 'ACTIVE' };
     const cutoff = { boot, at: at + 200, seq: 2, output: 'INACTIVE' };
     try {
-      expect(await service.observeOutput(deviceId, tokenHash, cutoff)).toBe(true);
-      expect(await service.observeOutput(deviceId, tokenHash, start)).toBe(false);
-      expect(await service.observeOutput(deviceId, tokenHash, cutoff)).toBe(false);
-      expect(await service.observeOutput(deviceId, tokenHash, { ...start, boot: '6'.repeat(32) })).toBe(false);
+      expect(await service.observeOutput(deviceId, tokenHash, cutoff)).toBe('applied');
+      expect(await service.observeOutput(deviceId, tokenHash, start)).toBe('historical');
+      expect(await service.observeOutput(deviceId, tokenHash, cutoff)).toBe('duplicate');
+      expect(await service.observeOutput(deviceId, tokenHash, { ...start, boot: '6'.repeat(32) })).toBe('rejected');
       expect(await db.deviceEvent.count({ where: { deviceId, type: 'OUTPUT_TRANSITION' } })).toBe(2);
       expect(await db.lockerDevice.findUniqueOrThrow({ where: { id: deviceId } })).toMatchObject({
         outputState: 'INACTIVE', outputObservedAt: new Date(cutoff.at),
@@ -114,7 +114,7 @@ suite('device HTTP + PostgreSQL integration', () => {
     } finally {
       await db.deviceEvent.deleteMany({ where: { deviceId, type: 'OUTPUT_TRANSITION' } });
       await db.deviceHealth.delete({ where: { deviceId } });
-      await db.lockerDevice.update({ where: { id: deviceId }, data: { outputObservedAt: null } });
+      await db.lockerDevice.update({ where: { id: deviceId }, data: { outputObservedAt: null, outputSourceAt: null } });
     }
   });
   it('orders socket reed observations without renewing heartbeat freshness or capability', async () => {
@@ -137,9 +137,41 @@ suite('device HTTP + PostgreSQL integration', () => {
       expect(row.actuationEnabled).toBe(false);
     } finally {
       await db.deviceHealth.delete({where:{deviceId}});
-      await db.lockerDevice.update({where:{id:deviceId},data:{lastSeen:null,doorObservedAt:null,doorState:'UNKNOWN'}});
+      await db.lockerDevice.update({where:{id:deviceId},data:{lastSeen:null,doorObservedAt:null,doorSourceAt:null,doorState:'UNKNOWN'}});
     }
   });
+  it('normalizes accepted skew and rejects delayed samples on separate door, health and output clocks', async () => {
+    const service = app.get(DevicesService);
+    const now = Date.now();
+    const boot = 'a'.repeat(32);
+    const hash = createHash('sha256').update(token).digest('hex');
+    const beat = (at: number, doorAt: number, uptimeMs: number) => service.heartbeat(deviceId, {
+      doorState: 'CLOSED', outputState: 'INACTIVE', firmwareVersion: 'sim', actuationEnabled: false,
+      maxPulseMs: 0, heartbeatAtMs: at, observedAtMs: doorAt, outputObservedAtMs: at,
+      diagnostics: { bootId: boot, uptimeMs, resetReason: 'SW', wifiDisconnects: 0, communicationFailures: 0 },
+    }, now);
+    try {
+      await expect(beat(now + 2001, now, 50)).rejects.toThrow('Output observation timestamp');
+      await expect(beat(now + 100, now, 100)).resolves.toEqual({ accepted: true });
+      expect(await service.observeDoor(deviceId, hash, { boot, at: now + 200, state: 'UNKNOWN' }, now)).toBe(true);
+      expect(await service.observeOutput(deviceId, hash, { boot, at: now + 300, output: 'ACTIVE', seq: 1 }, now)).toBe('applied');
+      expect(await service.observeOutput(deviceId, hash, { boot, at: now + 400, output: 'INACTIVE', seq: 2 }, now)).toBe('applied');
+      await expect(beat(now + 250, now + 150, 200)).resolves.toMatchObject({ accepted: true, doorAccepted: false });
+      expect(await service.observeOutput(deviceId, hash, { boot, at: now + 350, output: 'ACTIVE', seq: 3 }, now)).toBe('historical');
+      expect((await service.list()).find(d => d.id === deviceId)).toMatchObject({
+        online: true, lastSeen: new Date(now), doorObservedAt: new Date(now), doorState: 'UNKNOWN',
+        outputFresh: true, outputObservedAt: new Date(now), outputState: 'INACTIVE',
+      });
+    } finally {
+      await db.deviceHealth.deleteMany({ where: { deviceId } });
+      await db.deviceEvent.deleteMany({ where: { deviceId } });
+      await db.lockerDevice.update({ where: { id: deviceId }, data: {
+        lastSeen: null, heartbeatObservedAt: null, doorSourceAt: null, outputSourceAt: null,
+        doorObservedAt: null, outputObservedAt: null, doorState: 'UNKNOWN',
+      } });
+    }
+  });
+
   it('accepts delayed health on the current boot while retaining the newest reed observation', async () => {
     const service = app.get(DevicesService);
     const t = Date.now() - 6000;
@@ -247,7 +279,9 @@ suite('device HTTP + PostgreSQL integration', () => {
   });
   beforeEach(async () => {
     await db.lockerDevice.update({ where: { id: deviceId }, data: {
-      heartbeatObservedAt: null, doorObservedAt: null, lastSeen: null, doorState: 'UNKNOWN', enabled: true,
+      heartbeatObservedAt: null, lastSeen: null, enabled: true,
+      doorObservedAt: null, doorSourceAt: null, doorState: 'UNKNOWN',
+      outputObservedAt: null, outputSourceAt: null, outputState: 'INACTIVE',
     } });
   });
   it('authenticates both sides, serializes requests, re-delivers same ID, and records idempotent results', async () => {

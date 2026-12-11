@@ -2,9 +2,11 @@
 import importlib.util
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -39,14 +41,52 @@ class DevTests(unittest.TestCase):
             oldstate,oldchildren=dev.STATE,dev.CHILDREN
             dev.STATE=Path(t);dev.CHILDREN=[]
             unrelated=subprocess.Popen(['sleep','60'])
+            child = None
+            ready, stopped = Path(t)/'ready', Path(t)/'stopped'
             try:
-                child=dev.spawn('test',['sh','-c','sleep 60 & wait'],dev.ROOT,os.environ.copy())
+                child=dev.spawn('test', ['sh', '-c', r"""
+                    trap 'wait "$descendant"; exit 0' TERM
+                    sh -c 'trap ": > \"\$1\"; exit 0" TERM; touch "$2"; while :; do sleep 1; done' sh "$2" "$1" &
+                    descendant=$!
+                    wait "$descendant"
+                """, 'sh', str(ready), str(stopped)], dev.ROOT, os.environ.copy())
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(ready.exists(), 'test descendant did not start')
                 dev.cleanup()
                 self.assertIsNotNone(child.poll())
+                self.assertTrue(stopped.exists())
                 self.assertIsNone(unrelated.poll())
             finally:
+                if child is not None and child.poll() is None:
+                    # This PID is the direct child created by this test.
+                    child.terminate()
+                    child.wait(timeout=5)
                 unrelated.terminate();unrelated.wait()
                 dev.STATE,dev.CHILDREN=oldstate,oldchildren
+
+    def test_denied_probe_after_term_ignores_zombies_and_other_groups(self):
+        with patch.object(dev, 'identity', return_value='owned'), \
+             patch.object(dev.os, 'killpg', side_effect=[None, None, PermissionError]) as kill, \
+             patch.object(dev, 'command', return_value='123456 Z+\n123457 S'):
+            dev.terminate_groups([(123456, 'owned')])
+        self.assertEqual([call.args for call in kill.call_args_list],
+                         [(123456, 0), (123456, signal.SIGTERM), (123456, 0)])
+
+    def test_denied_probe_never_authorizes_a_signal(self):
+        with patch.object(dev, 'identity', return_value='owned'), \
+             patch.object(dev.os, 'killpg', side_effect=PermissionError) as kill, \
+             patch.object(dev, 'command', return_value='123456 S'):
+            with self.assertRaisesRegex(RuntimeError, 'Cannot signal tracked process group'):
+                dev.terminate_groups([(123456, 'owned')])
+            kill.assert_called_once_with(123456, 0)
+
+    def test_reused_or_unverified_group_is_never_probed_or_signaled(self):
+        for identity in ('other', ''):
+            with patch.object(dev, 'identity', return_value=identity), patch.object(dev.os, 'killpg') as kill:
+                dev.terminate_groups([(123456, 'original')])
+                kill.assert_not_called()
 
     def test_health_requires_matching_run(self):
         from io import BytesIO

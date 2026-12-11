@@ -52,7 +52,8 @@ test("live reservations use server time and require verified payment", () => {
 test("local and explicitly enabled physical access require paid, fresh closed-door readiness", () => {
   const paid = { ...sample, value: { ...value, status: "CONFIRMED", paymentState: "SUCCEEDED" } };
   const readiness = { available: true, code: "READY", paymentState: "SUCCEEDED",
-    serverNow: value.startTime, door: { state: "CLOSED", observedAt: value.startTime, fresh: true } };
+    serverNow: value.startTime, authorizationValidUntil: "2026-12-10T12:15:00.600Z",
+    door: { state: "CLOSED", observedAt: "2026-12-10T12:14:46Z", expiresAt: "2026-12-10T12:15:01Z", fresh: true } };
   assert.equal(canUnlock(stagingBase, paid, readiness, 0, 0), false);
   const physical = { ...readiness, unlockMode: "PHYSICAL" };
   assert.equal(canUnlock(stagingBase, paid, physical, 0, 0), true);
@@ -61,7 +62,11 @@ test("local and explicitly enabled physical access require paid, fresh closed-do
   assert.equal(canUnlock("https://example.invalid", paid, physical, 0, 0), false);
   assert.equal(canUnlock(localBase, sample, readiness, 0, 0), false);
   assert.equal(canUnlock(localBase, paid, readiness, 0, 0), true);
-  assert.equal(canUnlock(localBase, paid, readiness, 0, 5001), false);
+  assert.equal(canUnlock(localBase, paid, readiness, 0, 599), true);
+  assert.equal(canUnlock(localBase, paid, readiness, 0, 600), false);
+  assert.equal(freshDoor(readiness, 999), "CLOSED");
+  assert.equal(freshDoor(readiness, 1000), "UNKNOWN");
+  assert.equal(freshDoor({ ...readiness, door: { ...readiness.door, expiresAt: undefined } }, 0), "UNKNOWN");
   assert.equal(freshDoor({ ...readiness, door: { ...readiness.door, fresh: false } }, 0), "UNKNOWN");
 });
 
@@ -106,4 +111,22 @@ test("owned presentation appears while key checks are pending and cannot authori
   assert.equal(completed, false);
   finish(null);
   assert.equal((await result).access, null);
+});
+
+
+test("current receipt recovery never opens history when the requested receipt verifies", async () => {
+  const { readCurrentThenArchived } = await import("../src/key-presentation.ts");
+  const current = { key: "current" };
+  assert.equal(await readCurrentThenArchived(async () => current,
+    async () => assert.fail("history opened"), async draft => {
+      assert.equal(draft, current);
+      return sample;
+    }), sample);
+  for (const loadCurrent of [async () => current, async () => { throw Error("corrupt draft"); }]) {
+    const archive = { key: "archive" };
+    assert.equal(await readCurrentThenArchived(loadCurrent, async () => archive,
+      async draft => draft === archive ? sample : null), sample);
+  }
+  const missing = await readCurrentThenArchived(async () => current, async () => null, async () => null);
+  assert.equal(missing, null);
 });
