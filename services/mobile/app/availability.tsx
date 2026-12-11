@@ -15,6 +15,7 @@ import {
 } from "lucide-react-native";
 import {
   available,
+  customerDiscoverable,
   dateLabel,
   readAvailability,
   timeLabel,
@@ -23,7 +24,7 @@ import {
 } from "../src/model";
 import { useSession } from "../src/session";
 
-import { Button, c, Copy, Heading, Page, s } from "../src/ui";
+import { Button, c, Copy, Page, s } from "../src/ui";
 export default function Availability() {
   const {
     mode,
@@ -86,13 +87,12 @@ export default function Availability() {
       : undefined;
   const loading = demo ? !ready : result?.key !== key;
   const filtered = rows.filter((l) =>
-    (l.location + " " + l.code)
+    (demo || customerDiscoverable(l)) && (l.location + " " + l.code)
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
   return (
     <Page>
-      <Heading>Discover lockers</Heading>
       <Copy>
         {demo
           ? "Sample lockers on the Ottawa campus."
@@ -165,8 +165,8 @@ export default function Availability() {
               >
                 <LockKeyhole color={c.red} />
               </View>
-              <View style={{ flex: 1, gap: 3 }}>
-                <Text style={s.strong}>{l.code}</Text>
+              <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                <Text numberOfLines={1} style={s.strong}>{l.code}</Text>
                 <Copy>{l.location}</Copy>
               </View>
               <ChevronRight size={20} color={c.sub} />

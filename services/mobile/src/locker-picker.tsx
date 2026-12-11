@@ -1,3 +1,5 @@
+import { HoldRejected } from "./live-hold-contract";
+import { beginLiveCheckout, liveCheckoutTerms } from "./live-hold-storage";
 import { useEffect, useRef, useState } from "react";
 import { router } from "expo-router";
 import {
@@ -21,10 +23,14 @@ import {
 import {
   available,
   catalog,
+  customerDiscoverable,
   dateLabel,
   demoRate,
   hour,
   readAvailability,
+  testLockerId,
+  testLockerLocation,
+  lockerDisplayCode,
   timeLabel,
   validSlot,
   type Locker,
@@ -33,15 +39,18 @@ import { useSession } from "./session";
 import { c } from "./ui";
 import { useSaved } from "./saved";
 import { TimePicker } from "./time-picker";
+import { useSlotValidity } from "./slot-validity";
 
 export function LockerPicker({
   location,
+  initialLockerId,
   maxHeight,
 onHeightChange,
 }: {
   location: string;
+  initialLockerId?: string;
   maxHeight: number;
-  onHeightChange: (height: number) => void;
+  onHeightChange?: (height: number) => void;
 }) {
   const {
     mode, slot, bookings, select, ready, confirm, changeSlot,
@@ -50,6 +59,8 @@ onHeightChange,
 
   const saved = useSaved();
   const [editingTime, setEditingTime] = useState(false);
+  const [dismissedStart, setDismissedStart] =
+    useState<number | null>(null);
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -65,7 +76,7 @@ onHeightChange,
     setReview(next);
   }
 
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(initialLockerId ?? null);
   const [attempt, refresh] = useState(0);
   const [result, setResult] = useState<{
     key: string;
@@ -74,8 +85,10 @@ onHeightChange,
   }>();
 
   const demo = mode === "demo";
-  const valid = validSlot(slot);
-  const key = [mode, slot.start, slot.hours, attempt].join("-");
+  const valid = useSlotValidity(slot);
+  const showTimePicker =
+    editingTime || (!valid && dismissedStart !== slot.start);
+  const key = [mode, slot.start, slot.hours, slot.immediate, attempt].join("-");
 
   useEffect(() => {
     if (mode !== "live" || !validSlot(slot)) return;
@@ -113,7 +126,11 @@ onHeightChange,
   const rows = (demo
     ? available(slot, bookings)
     : result?.key === key ? result.rows : []
-  ).filter((l) => l.location === location);
+  ).filter((l) =>
+    !demo && location === testLockerLocation
+      ? !!testLockerId && l.id === testLockerId
+      : l.location === location && (demo || customerDiscoverable(l))
+  );
 
   const lockers = demo
     ? catalog.filter((l) => l.location === location)
@@ -126,6 +143,28 @@ onHeightChange,
   const selected = valid && !loading && !error
     ? rows.find((l) => l.id === chosen)
     : undefined;
+
+  async function liveCheckout() {
+    const terms = liveCheckoutTerms(selected?.id, slot);
+    if (demo || !terms || saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    setCheckoutError("");
+    try {
+      await beginLiveCheckout(terms);
+      router.push("/live-reservation");
+    } catch (error) {
+      if (!(error instanceof HoldRejected)) router.push("/live-reservation");
+      else {
+        changeStep(false);
+        setCheckoutError(error.message);
+        refresh((n) => n + 1);
+      }
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
 
   async function checkout() {
     if (!demo || !selected || !validSlot(slot) || saving.current) return;
@@ -147,19 +186,26 @@ onHeightChange,
     }
   }
 
-  if (editingTime) {
+  if (showTimePicker) {
     return (
       <ScrollView
         key="time-picker"
         style={{ height: maxHeight }}
-        onContentSizeChange={(_, h) => onHeightChange(h)}
+        onContentSizeChange={(_, h) => onHeightChange?.(h)}
         showsVerticalScrollIndicator={false}
       >
         <TimePicker
           slot={slot}
-          onCancel={() => setEditingTime(false)}
+          onCancel={() => {
+              if (!valid) setDismissedStart(slot.start);
+              setEditingTime(false);
+            }}
           onApply={(next) => {
-            if (next.start !== slot.start || next.hours !== slot.hours) {
+            if (
+              next.start !== slot.start ||
+              next.hours !== slot.hours ||
+              !!next.immediate !== !!slot.immediate
+            ) {
               changeSlot(next);
             }
             setEditingTime(false);
@@ -169,11 +215,13 @@ onHeightChange,
     );
   }
 
-  if (review && selected) {
+  const canReview = selected && (demo || liveCheckoutTerms(selected.id, slot));
+
+  if (review && canReview) {
     return (
       <ScrollView
         style={{ height: maxHeight }}
-        onContentSizeChange={(_, h) => onHeightChange(h)}
+        onContentSizeChange={(_, h) => onHeightChange?.(h)}
         contentContainerStyle={{ gap: 14 }}
         showsVerticalScrollIndicator={false}
       >
@@ -197,10 +245,10 @@ onHeightChange,
 
         <View style={styles.summaryCard}>
           <View style={styles.between}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 }}>
               <LockKeyhole size={24} color={c.red} />
-              <View>
-                <Text style={styles.checkoutTitle}>{selected.code}</Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.checkoutTitle}>{lockerDisplayCode(selected)}</Text>
                 <Text style={styles.caption}>{selected.location}</Text>
               </View>
             </View>
@@ -223,9 +271,14 @@ onHeightChange,
           </View>
 
           <View style={styles.divider} />
-          <Text style={styles.heading}>{dateLabel(slot.start)}</Text>
+          <Text style={styles.heading}>
+            {slot.immediate ? "Starts upon confirmation" : dateLabel(slot.start)}
+          </Text>
           <Text style={styles.caption}>
-            {timeLabel(slot.start)} – {timeLabel(slot.start + slot.hours * hour)}
+            {slot.immediate
+              ? "Immediate access"
+              : timeLabel(slot.start) + " – " +
+                timeLabel(slot.start + slot.hours * hour)}
             {" · "}{slot.hours} h
           </Text>
         </View>
@@ -260,9 +313,21 @@ onHeightChange,
             </Text>
           </>
         ) : (
-          <Text style={styles.caption}>
-            Available for this window. Live checkout is unavailable in this build.
-          </Text>
+          <>
+            <Text style={styles.caption}>
+              Continue to reserve this locker temporarily. No payment or unlock yet.
+            </Text>
+            {liveCheckoutTerms(selected.id, slot) && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={busy}
+                onPress={() => void liveCheckout()}
+                style={styles.payButton}
+              >
+                <Text style={styles.payText}>{busy ? "Reserving…" : "Continue to checkout"}</Text>
+              </Pressable>
+            )}
+          </>
         )}
 
         {!!checkoutError && (
@@ -280,7 +345,7 @@ onHeightChange,
   return (
     <ScrollView
       style={{ height: maxHeight }}
-        onContentSizeChange={(_, h) => onHeightChange(h)}
+        onContentSizeChange={(_, h) => onHeightChange?.(h)}
       contentContainerStyle={{ gap: 12 }}
       showsVerticalScrollIndicator={false}
     >
@@ -292,11 +357,14 @@ onHeightChange,
       >
         <CalendarClock size={18} color={c.red} />
         <Text style={styles.caption}>
-          {dateLabel(slot.start)} · {timeLabel(slot.start)}
+          {slot.immediate
+            ? "Reserve now"
+            : dateLabel(slot.start) + " · " + timeLabel(slot.start)}
           {" · "}{slot.hours} h
         </Text>
       </Pressable>
 
+      {!!checkoutError && <Text accessibilityRole="alert" style={styles.caption}>{checkoutError}</Text>}
       {!valid ? (
         <Text style={styles.caption}>Choose a future reservation time.</Text>
       ) : error ? (
@@ -333,7 +401,7 @@ onHeightChange,
                 <Pressable
                   key={locker.id}
                   accessibilityRole="button"
-                  accessibilityLabel={locker.code + " at " + locker.location}
+                  accessibilityLabel={lockerDisplayCode(locker) + " at " + locker.location}
                   accessibilityState={{ selected: active, disabled: !free }}
                   disabled={!free}
                   onPress={() => setChosen(locker.id)}
@@ -347,7 +415,7 @@ onHeightChange,
                     ? <CheckCircle2 size={20} color={color} />
                     : <LockKeyhole size={20} color={color} />}
                   <Text style={{ fontSize: 12, color }}>
-                    {locker.code}
+                    {lockerDisplayCode(locker)}
                   </Text>
                 </Pressable>
               );
@@ -364,7 +432,7 @@ onHeightChange,
 
           <View style={styles.between}>
             <Text style={styles.caption}>Selected locker</Text>
-            <Text style={styles.heading}>{selected?.code ?? "—"}</Text>
+            <Text style={styles.heading}>{selected ? lockerDisplayCode(selected) : "—"}</Text>
           </View>
 
           {demo && (
@@ -376,17 +444,20 @@ onHeightChange,
             </View>
           )}
 
+          {!demo && selected && !canReview && (
+            <Text style={styles.caption}>Checkout is unavailable for this locker.</Text>
+          )}
           <Pressable
             accessibilityRole="button"
-            disabled={!selected}
+            disabled={!canReview}
             onPress={() => {
-              if (!selected || !validSlot(slot)) return;
+              if (!canReview || !selected || !validSlot(slot)) return;
               select(selected);
               changeStep(true);
             }}
             style={[
               styles.continueButton,
-              !selected && { opacity: 0.4 },
+              !canReview && { opacity: 0.4 },
             ]}
           >
             <Text style={styles.continueText}>Continue</Text>

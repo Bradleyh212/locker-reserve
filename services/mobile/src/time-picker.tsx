@@ -16,6 +16,7 @@ import {
   type Slot,
 } from "./model";
 import { c } from "./ui";
+import { useSession } from "./session";
 
 type Props = {
   slot: Slot;
@@ -24,8 +25,15 @@ type Props = {
 };
 
 export function TimePicker({ slot, onCancel, onApply }: Props) {
+  const { mode } = useSession();
+  const [reserveNow, setReserveNow] = useState(
+    slot.immediate === true
+  );
+  const immediate = mode === "demo" && reserveNow;
+
   const [start, setStart] = useState(
-    () => validSlot(slot) ? slot.start : firstStart()
+    () => !slot.immediate && validSlot(slot)
+      ? slot.start : firstStart()
   );
   const [hours, setHours] = useState(slot.hours);
   const [error, setError] = useState("");
@@ -38,18 +46,30 @@ export function TimePicker({ slot, onCancel, onApply }: Props) {
     return d;
   });
 
-  const times = Array.from({ length: 24 }, (_, i) => {
-    const d = new Date(start);
-    d.setHours(i, 0, 0, 0);
-    return +d;
-  }).filter((t, i, items) =>
-    t >= first && items.indexOf(t) === i
-  );
+  function timesForDay(date: Date) {
+    const beginning = new Date(date);
+    beginning.setHours(0, 0, 0, 0);
+    const end = new Date(beginning);
+    end.setDate(end.getDate() + 1);
+
+    const result: number[] = [];
+    for (let t = +beginning; t < +end; t += hour / 4) {
+      if (t >= first) result.push(t);
+    }
+    return result;
+  }
+
+  const times = timesForDay(new Date(start));
 
   function chooseDate(date: Date) {
-    const next = new Date(date);
-    next.setHours(new Date(start).getHours(), 0, 0, 0);
-    setStart(Math.max(first, +next));
+    const previous = new Date(start);
+    const candidates = timesForDay(date);
+    const matching = candidates.find((t) => {
+      const d = new Date(t);
+      return d.getHours() === previous.getHours() &&
+        d.getMinutes() === previous.getMinutes();
+    });
+    setStart(matching ?? candidates[0] ?? first);
     setError("");
   }
 
@@ -68,6 +88,37 @@ export function TimePicker({ slot, onCancel, onApply }: Props) {
         <Text style={styles.heading}>Choose your time</Text>
       </View>
 
+      {mode === "demo" && (
+        <View style={styles.horizontal}>
+          {[true, false].map((value) => (
+            <Pressable
+              key={String(value)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: immediate === value }}
+              onPress={() => {
+                setReserveNow(value);
+                setError("");
+                if (!value && start < first) setStart(first);
+              }}
+              style={[
+                styles.chip,
+                { flex: 1 },
+                immediate === value && styles.active,
+              ]}
+            >
+              <Text style={[
+                styles.chipText,
+                immediate === value && styles.white,
+              ]}>
+                {value ? "Reserve now" : "Schedule"}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      {!immediate && (
+      <>
       <Text style={styles.caption}>
         {new Date(start).toLocaleDateString(undefined, {
           month: "long",
@@ -135,6 +186,9 @@ export function TimePicker({ slot, onCancel, onApply }: Props) {
         ))}
       </ScrollView>
 
+      </>
+      )}
+
       <Text style={styles.heading}>Duration</Text>
 
       <View style={styles.horizontal}>
@@ -165,13 +219,24 @@ export function TimePicker({ slot, onCancel, onApply }: Props) {
 
       <View style={styles.summary}>
         <Text style={styles.caption}>Reservation window</Text>
-        <Text style={styles.heading}>{dateLabel(start)}</Text>
-        <Text style={styles.chipText}>
-          {timeLabel(start)} – {timeLabel(start + hours * hour)}
-          {new Date(start).toDateString() !==
-            new Date(start + hours * hour).toDateString()
-              ? " (next day)" : ""}
-        </Text>
+        {immediate ? (
+          <>
+            <Text style={styles.heading}>Upon confirmation</Text>
+            <Text style={styles.chipText}>
+              Immediate access for {hours} h
+            </Text>
+          </>
+        ) : (
+          <>
+            <Text style={styles.heading}>{dateLabel(start)}</Text>
+            <Text style={styles.chipText}>
+              {timeLabel(start)} – {timeLabel(start + hours * hour)}
+              {new Date(start).toDateString() !==
+                new Date(start + hours * hour).toDateString()
+                  ? " (next day)" : ""}
+            </Text>
+          </>
+        )}
       </View>
 
       {!!error && (
@@ -184,11 +249,15 @@ export function TimePicker({ slot, onCancel, onApply }: Props) {
         accessibilityRole="button"
         style={styles.apply}
         onPress={() => {
-          if (!validSlot({ start, hours })) {
+          const next = immediate
+            ? { start: Date.now(), hours, immediate: true }
+            : { start, hours };
+
+          if (!validSlot(next)) {
             setError("Choose a future reservation time.");
             return;
           }
-          onApply({ start, hours });
+          onApply(next);
         }}
       >
         <Text style={styles.applyText}>Show availability</Text>

@@ -13,15 +13,17 @@ import { useSlide, useSlideGesture } from "./slider-motion";
 export function MapListSwitch({
   list,
   onChange,
+  neutral = false,
 }: {
   list: boolean;
+  neutral?: boolean;
   onChange: (list: boolean) => void;
 }) {
   const [width, setWidth] = useState(0);
   const slide = useSlide(Number(list));
   const half = Math.max(1, (width - 12) / 2);
   function choose(end: 0 | 1) {
-    slide.settle(end);
+    if (!neutral) slide.settle(end);
     onChange(!!end);
   }
   const pan = useSlideGesture({
@@ -32,13 +34,13 @@ export function MapListSwitch({
   });
   return (
     <View
-      testID="mode-switch"
+      testID={neutral ? "discovery-shortcuts" : "mode-switch"}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={styles.track}
-      {...pan}
+      {...(neutral ? {} : pan)}
     >
       <Glass radius={30} />
-      {width > 0 && (
+      {!neutral && width > 0 && (
         <Animated.View
           pointerEvents="none"
           style={[
@@ -60,7 +62,7 @@ export function MapListSwitch({
         </Animated.View>
       )}
       {["Map", "List"].map((label, i) => {
-        const selected = Number(list) === i;
+        const selected = !neutral && Number(list) === i;
         const color = selected ? "#8F001A" : "#5C5653";
         return (
           <Pressable

@@ -8,6 +8,7 @@ import {
   Compass,
   GraduationCap,
   Menu,
+  LogOut,
   Settings2,
   UserRound,
 } from "lucide-react-native";
@@ -35,6 +36,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DrawerBackdrop, DrawerSurface, Glass, webTouch } from "./glass";
 import { useSlide, useSlideGesture } from "./slider-motion";
+import { useSession } from "./session";
 
 type Section = "menu" | "account" | "universities";
 const Navigation = createContext<(section: Section) => void>(() => {});
@@ -62,6 +64,11 @@ const destinations = [
 ] as const;
 export function DrawerHost({ children }: PropsWithChildren) {
   const path = usePathname();
+  const { changeMode, discovery } = useSession();
+  const edgeWidth =
+    Platform.OS === "ios" && path === "/discover" && !discovery.list
+      ? 48
+      : 28;
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const extent = Math.min(width * 0.84, 360);
@@ -96,7 +103,7 @@ export function DrawerHost({ children }: PropsWithChildren) {
   const gestures = useSlideGesture({
     slide,
     distance: extent,
-    canStart: (dx, x) => mounted || (path === "/discover" && dx > 0 && x <= 28),
+    canStart: (dx, x) => mounted || (path === "/discover" && dx > 0 && x <= edgeWidth),
     onStart: () => {
       dragged.current = true;
       if (!mounted) {
@@ -257,9 +264,44 @@ export function DrawerHost({ children }: PropsWithChildren) {
                     <Settings2 size={21} color="#8F001A" />
                     <Text style={styles.label}>Settings</Text>
                   </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setSection("account")}
+                    style={styles.link}
+                  >
+                    <UserRound size={21} color="#8F001A" />
+                    <Text style={styles.label}>Account</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      close();
+                      changeMode("demo");
+                      if (router.canDismiss()) router.dismissAll();
+                      router.replace("/");
+                    }}
+                    style={styles.link}
+                  >
+                    <LogOut size={21} color="#8F001A" />
+                    <Text style={[styles.label, { color: "#8F001A" }]}>
+                      Sign out
+                    </Text>
+                  </Pressable>
                 </>
               ) : section === "account" ? (
-                <Text style={styles.copy}>You’re browsing as a guest.</Text>
+                <>
+                  <Text style={styles.copy}>
+                    You’re browsing as a guest.
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setSection("menu")}
+                    style={styles.link}
+                  >
+                    <ArrowLeft size={18} />
+                    <Text>Back to menu</Text>
+                  </Pressable>
+                </>
               ) : (
                 <>
                   <Pressable

@@ -1,3 +1,4 @@
+import { useStripeReturn } from "../src/payment-sheet";
 import { Stack } from "expo-router";
 import { Provider } from "../src/session";
 import { SavedProvider } from "../src/saved";
@@ -11,14 +12,19 @@ function NavigationStack() {
       <Stack
         screenOptions={{
           headerShown: false,
+          orientation: "portrait_up",
+          gestureEnabled: true,
+          fullScreenGestureEnabled: false,
           animation: reduceMotion ? "none" : "fade",
           animationDuration: 160,
         }}
-      />
+      >
+      </Stack>
     </DrawerHost>
   );
 }
 export default function Layout() {
+  useStripeReturn();
   return (
     <Provider>
       <SavedProvider>

@@ -1,7 +1,28 @@
+import { physicalId } from "./live-hold-contract.ts";
+
 export type Locker = { id: string; code: string; location: string };
-export type Slot = { start: number; hours: number };
+export type Slot = {
+  start: number;
+  hours: number;
+  immediate?: boolean;
+};
 export type Booking = Slot & { id: string; locker: Locker };
 export type Mode = "demo" | "live";
+
+export const testLockerId =
+  process.env.EXPO_PUBLIC_TEST_LOCKER_ID ?? "";
+
+export const testLockerLocation =
+  "Physical ESP32 bench test";
+
+export function customerDiscoverable(locker: Locker) {
+  return locker.id !== physicalId && locker.id !== testLockerId &&
+    !/^(?:TEST|VERIFY|VERIFICATION|STAGING|SIM|PAYMENT[- _]VERIFICATION)(?:[- _]|$)/i.test(locker.code.trim());
+}
+
+export function lockerDisplayCode(locker: Locker, physicalId = testLockerId) {
+  return physicalId && locker.id === physicalId ? "L-001" : locker.code;
+}
 export const hour = 3_600_000;
 export const demoRate = 2;
 export const catalog: Locker[] = [
@@ -11,25 +32,35 @@ export const catalog: Locker[] = [
   { id: "st-102", code: "S-102", location: "STEM Complex" },
 ];
 export function firstStart(now = Date.now()) {
-  const next = new Date(now);
-  next.setMinutes(0, 0, 0);
-  next.setHours(next.getHours() + 1);
-  return next.getTime();
+  const interval = hour / 4;
+  return (Math.floor(now / interval) + 1) * interval;
 }
+export function resolveSlot(slot: Slot, now = Date.now()): Slot {
+  return {
+    start: slot.immediate ? now : slot.start,
+    hours: slot.hours,
+  };
+}
+
 export function overlaps(a: Slot, b: Slot) {
   return (
     a.start < b.start + b.hours * hour && b.start < a.start + a.hours * hour
   );
 }
-export function available(slot: Slot, bookings: Booking[]) {
+export function available(
+  slot: Slot,
+  bookings: Booking[],
+  now = Date.now(),
+) {
+  const requested = resolveSlot(slot, now);
   return catalog.filter(
-    (l) => !bookings.some((b) => b.locker.id === l.id && overlaps(slot, b)),
+    (l) => !bookings.some((b) => b.locker.id === l.id && overlaps(requested, b)),
   );
 }
 export function validSlot(slot: Slot, now = Date.now()) {
   return (
     Number.isFinite(slot.start) &&
-    slot.start > now &&
+    (slot.immediate === true || slot.start > now) &&
     [1, 2, 4].includes(slot.hours)
   );
 }
@@ -59,6 +90,9 @@ export function restoreBookings(text: string | null): Booking[] {
   return values;
 }
 export function availabilityUrl(base: string, slot: Slot) {
+  if (slot.immediate) {
+    throw Error("Immediate reservations are demo-only.");
+  }
   let url: URL;
   try {
     url = new URL(base);
@@ -120,3 +154,9 @@ export const timeLabel = (ms: number) =>
     hour: "numeric",
     minute: "2-digit",
   });
+
+export function reservationStatus(slot: Slot, now = Date.now()) {
+  if (now < slot.start) return "upcoming";
+  if (now >= slot.start + slot.hours * hour) return "expired";
+  return "active";
+}

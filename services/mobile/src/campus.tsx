@@ -1,11 +1,15 @@
 import { webTouch, useVisualPreferences } from "./glass";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LockerPicker } from "./locker-picker";
+import { NativeCampusMap } from "./native-campus-map";
+import { usePathname } from "expo-router";
+import { DiscoveryList } from "./discovery-list";
 import {
   Animated,
   Image,
   type GestureResponderEvent,
   PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -169,10 +173,14 @@ function CampusDrawing({
 }
 
 export function Campus() {
+  const pathname = usePathname();
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const { mode, slot, bookings, ready, error } = useSession();
-  const [list, setList] = useState(false);
+  const {
+    mode, slot, bookings, ready, error,
+    discovery, setDiscoveryList,
+  } = useSession();
+  const { list, revision } = discovery;
   const [expanded, setExpanded] = useState(false);
   const { reduceMotion } = useVisualPreferences();
 
@@ -333,18 +341,50 @@ export function Campus() {
     <View style={styles.screen}>
       <StatusBar style="dark" />
       <View
-        style={[StyleSheet.absoluteFill, list && { display: "none" }]}
+        style={[
+          StyleSheet.absoluteFill,
+          list && (
+            Platform.OS === "ios"
+              ? { opacity: 0 }
+              : { display: "none" }
+          ),
+        ]}
+        pointerEvents={list ? "none" : "auto"}
         accessibilityElementsHidden={list}
         importantForAccessibility={list ? "no-hide-descendants" : "auto"}
       >
-        <CampusDrawing place={place} onPlace={select} />
+        {Platform.OS === "ios" ? (
+          <NativeCampusMap
+            active={!list && pathname === "/discover"}
+            showDemo={mode === "demo"}
+            onPlace={select}
+          />
+        ) : (
+          <CampusDrawing place={place} onPlace={select} />
+        )}
       </View>
       {list && (
         <View
           testID="campus-list"
-          style={StyleSheet.absoluteFill}
-          accessibilityLabel="Campus locker list"
-        />
+          style={{
+            position: "absolute",
+            top: Math.max(16, insets.top + 8) + 64,
+            bottom: Math.max(16, insets.bottom + 8) + 68,
+            left: sideLeft,
+            right: sideRight,
+            maxWidth: 560,
+            alignSelf: "center",
+          }}
+        >
+          <DiscoveryList
+            key={mode + ":" + revision}
+            initialLocker={
+              discovery.target?.mode === mode
+                ? discovery.target.locker
+                : undefined
+            }
+          />
+        </View>
       )}
       <View
         pointerEvents="box-none"
@@ -358,7 +398,6 @@ export function Campus() {
         ]}
       >
         <ExplorerMenu />
-        <ExplorerMenu account />
       </View>
       <View
         pointerEvents="box-none"
@@ -490,10 +529,11 @@ export function Campus() {
           </Animated.View>
         )}
         <MapListSwitch
+          key={revision}
           list={list}
           onChange={(next) => {
             if (expanded) expand(false);
-            setList(next);
+            setDiscoveryList(next);
           }}
         />
       </View>

@@ -6,6 +6,7 @@ import {
   firstStart,
   available,
   catalog,
+  customerDiscoverable,
   hour,
   overlaps,
   restoreBookings,
@@ -76,4 +77,10 @@ test("rejects past and unsupported slots; default begins in the future", () => {
   assert.ok(firstStart(slot.start) > slot.start);
   assert.equal(validSlot(slot, slot.start), false);
   assert.equal(validSlot({ ...slot, hours: -1 }, 0), false);
+});
+
+test("normal discovery hides verification inventory and the private prototype", () => {
+  assert.ok(customerDiscoverable(catalog[0]));
+  assert.ok(!customerDiscoverable({ ...catalog[0], code: "staging-verify" }));
+  assert.ok(!customerDiscoverable({ ...catalog[0], id: "518cf2f3-c0db-46b0-8138-f579f76aac3c" }));
 });

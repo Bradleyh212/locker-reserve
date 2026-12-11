@@ -24,11 +24,8 @@ test("checkout preview persists across reload and blocks overlapping demo bookin
   await page
     .getByRole("button", { name: "L-104 at University Centre" })
     .click();
-  await page.getByRole("button", { name: "Review reservation" }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByText("$8.00 CAD")).toBeVisible();
-  await page
-    .getByRole("button", { name: "Continue to payment preview" })
-    .click();
   await page.getByRole("button", { name: "Confirm demo reservation" }).click();
   await expect(
     page.getByRole("heading", { name: "Demo reservation saved" }),
@@ -51,14 +48,15 @@ test("customer availability handles denied networks, retries, empty filters and 
     return route.fulfill(
       ++calls === 1
         ? { status: 403 }
-        : { json: [{ id: "test", code: "TEST-42", location: "Fixture hall" }] },
+        : { json: [
+          { id: "fixture", code: "L-42", location: "Fixture hall" },
+          { id: "internal", code: "STAGING-VERIFY-42", location: "Fixture hall" },
+        ] },
     );
   });
   await page.goto("/settings");
   await page.getByRole("button", { name: "Connected API" }).click();
-  await page.getByRole("button", { name: "Discover", exact: true }).click();
-  await page.getByRole("button", { name: "Select University Centre" }).click();
-  await page.getByRole("button", { name: "Choose a locker" }).click();
+  await page.getByRole("button", { name: "List", exact: true }).click();
   await expect(
     page.getByText("This network is outside the staging allowlist."),
   ).toBeVisible();
@@ -66,11 +64,10 @@ test("customer availability handles denied networks, retries, empty filters and 
   await page.getByLabel("Search lockers").fill("nonexistent");
   await expect(page.getByText("No matching lockers")).toBeVisible();
   await page.getByLabel("Search lockers").fill("");
-  await page.getByRole("button", { name: "TEST-42 at Fixture hall" }).click();
-  await expect(page.getByText("Available for this window")).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Review reservation" }),
-  ).toHaveCount(0);
+  await expect(page.getByText("STAGING-VERIFY-42")).toHaveCount(0);
+  await page.getByRole("button", { name: "L-42 at Fixture hall" }).click();
+  await expect(page.getByText("Selected locker")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
 });
 test("checkout deep link requires a selection on a narrow phone", async ({
   page,
@@ -164,7 +161,7 @@ test("map taps, panning and segmented dragging stay on the explorer", async ({
   await expect(
     page.getByRole("button", { name: "Choose a locker" }),
   ).toHaveCount(0);
-  await expect(page.getByLabel("Search lockers")).toHaveCount(0);
+  await expect(page.getByLabel("Search lockers")).toBeVisible();
   await map.click();
   await expect(preview).toBeVisible();
   await expect(page).toHaveURL(/\/discover$/);

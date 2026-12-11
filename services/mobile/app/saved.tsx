@@ -1,17 +1,25 @@
 import { router } from "expo-router";
-import { Text, View } from "react-native";
+import { ArrowRight, Bookmark } from "lucide-react-native";
+import { Pressable, Text, View } from "react-native";
 import { useSaved } from "../src/saved";
 import { useSession } from "../src/session";
-import { Button, Copy, Heading, Page, s } from "../src/ui";
+import { LockerLogo } from "../src/locker-logo";
+import { Button, Copy, Heading, Page, c, s } from "../src/ui";
 
 export default function SavedLockers() {
   const { items, ready, error, busy, retry, toggle } = useSaved();
-  const { mode } = useSession();
+  const { mode, openDiscovery } = useSession();
   const visible = items.filter((i) => i.mode === mode);
+
   return (
     <Page>
-      <Heading>Saved lockers</Heading>
-      {error && <Copy>{error}</Copy>}
+      <View style={{ gap: 6 }}>
+        <Heading>Saved lockers</Heading>
+        <Copy>Your favourite lockers, all in one place.</Copy>
+      </View>
+
+      {!!error && <Copy>{error}</Copy>}
+
       {!ready ? (
         error ? (
           <Button label="Retry" onPress={retry} />
@@ -19,29 +27,97 @@ export default function SavedLockers() {
           <Copy>Loading saved lockers…</Copy>
         )
       ) : visible.length ? (
-        visible.map(({ locker }) => (
-          <View key={locker.id} style={s.card}>
-            <Text style={s.strong}>{locker.code}</Text>
-            <Copy>{locker.location}</Copy>
-            <Button
-              label="Check availability"
-              onPress={() =>
-                router.navigate({
-                  pathname: "/availability",
-                  params: { q: locker.code },
-                })
-              }
-            />
-            <Button
-              secondary
-              label="Remove from saved lockers"
-              disabled={busy}
-              onPress={() => void toggle(locker, mode)}
-            />
-          </View>
-        ))
+        <>
+          <Text style={s.label}>
+            {visible.length} SAVED{" "}
+            {visible.length === 1 ? "LOCKER" : "LOCKERS"}
+          </Text>
+
+          {visible.map(({ locker }) => (
+            <View key={locker.id} style={s.card}>
+              <View style={s.row}>
+                <LockerLogo size={64} />
+
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={s.heading}>{locker.code}</Text>
+                  <Text style={{ color: c.sub, fontSize: 14 }}>
+                    {locker.location}
+                  </Text>
+                </View>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    "Remove " + locker.code + " from saved lockers"
+                  }
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  onPress={() => void toggle(locker, mode)}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    opacity: busy ? 0.5 : 1,
+                  }}
+                >
+                  <Bookmark
+                    size={25}
+                    color={c.red}
+                    fill={c.red}
+                  />
+                </Pressable>
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  "Check availability for " + locker.code
+                }
+                onPress={() => {
+                  openDiscovery(true, locker);
+                  router.dismissTo("/discover");
+                }}
+                style={{
+                  backgroundColor: c.red,
+                  borderRadius: 26,
+                  minHeight: 48,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                }}
+              >
+                <Text style={{
+                  color: "white",
+                  fontSize: 15,
+                  fontWeight: "600",
+                }}>
+                  Check availability
+                </Text>
+                <ArrowRight size={18} color="white" />
+              </Pressable>
+            </View>
+          ))}
+        </>
       ) : (
-        <Copy>Save a locker from its details to find it here.</Copy>
+        <View style={[
+          s.card,
+          { alignItems: "center", paddingVertical: 32 },
+        ]}>
+          <Bookmark size={38} color={c.red} />
+          <Text style={s.heading}>No saved lockers yet</Text>
+          <Copy style={{ textAlign: "center" }}>
+            Save your favourite lockers for quick access.
+          </Copy>
+          <Button
+            label="Discover lockers"
+            onPress={() => {
+              openDiscovery(true);
+              router.dismissTo("/discover");
+            }}
+          />
+        </View>
       )}
     </Page>
   );

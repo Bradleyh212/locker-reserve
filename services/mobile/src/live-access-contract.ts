@@ -1,0 +1,60 @@
+import { localBase, uuid } from "./live-hold-contract.ts";
+import { liveReservationStatus } from "./live-checkout-state.ts";
+import type { Sample } from "./live-payment.ts";
+
+export type Command = { commandId: string; status: string; acknowledged: boolean };
+export type Readiness = {
+  available: boolean; code: string; paymentState: string; serverNow: string;
+  retryAt?: string; commands: Command[];
+  door: { state: string; observedAt: string | null; fresh: boolean } | null;
+};
+
+const timestamp = (value: unknown): value is string =>
+  typeof value === "string" && Number.isFinite(Date.parse(value));
+
+export function parseCommand(input: unknown): Command {
+  const command = input as Command;
+  if (!command || typeof command.commandId !== "string" || !uuid.test(command.commandId) ||
+      typeof command.status !== "string" || typeof command.acknowledged !== "boolean")
+    throw Error("Unexpected unlock response");
+  return command;
+}
+
+export function parseReadiness(input: unknown): Readiness {
+  const r = input as Readiness;
+  if (!r || typeof r.available !== "boolean" || typeof r.code !== "string" ||
+      typeof r.paymentState !== "string" || !timestamp(r.serverNow) ||
+      (r.retryAt !== undefined && !timestamp(r.retryAt)) || !Array.isArray(r.commands) || r.commands.length > 10 ||
+      (r.door !== null && (!r.door || !["OPEN", "CLOSED", "UNKNOWN"].includes(r.door.state) ||
+        typeof r.door.fresh !== "boolean" || (r.door.observedAt !== null && !timestamp(r.door.observedAt)))))
+    throw Error("Unexpected locker status");
+  r.commands.forEach(parseCommand);
+  return r;
+}
+
+export function freshDoor(r: Readiness, elapsed: number) {
+  return r.door?.fresh && timestamp(r.door.observedAt) && elapsed <= 5000 ? r.door.state : "UNKNOWN";
+}
+
+export function canUnlock(
+  base: string, sample: Sample, access: Readiness, observedAt: number, current: number,
+) {
+  const elapsed = Math.max(0, current - observedAt);
+  return base.replace(/\/$/, "") === localBase && access.available && access.code === "READY" &&
+    access.paymentState === "SUCCEEDED" && freshDoor(access, elapsed) === "CLOSED" &&
+    liveReservationStatus(sample.value, Date.parse(access.serverNow) + elapsed) === "active";
+}
+
+export function mayReplaceKey(command: Command | null) {
+  return !!command && ["OUTPUT_PULSE_COMPLETED", "REJECTED", "FAILED", "EXPIRED"].includes(command.status);
+}
+
+export async function requestOnce(
+  savedKey: string | null, previous: Command | null, persist: () => Promise<string>,
+  allowed: () => boolean, post: (key: string) => Promise<Command>,
+) {
+  if (!allowed() || (previous && !mayReplaceKey(previous))) return null;
+  const key = savedKey && !previous ? savedKey : await persist();
+  if (!allowed()) return null;
+  return post(key);
+}

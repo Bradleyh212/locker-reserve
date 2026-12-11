@@ -1,6 +1,6 @@
 # LockerReserve mobile
 
-Expo Router and TypeScript customer MVP for iOS and Android. The app starts in demo mode. A separate read-only mode searches the customer availability API. No store registration, signing credentials, administrator login or Stripe keys are needed for the Expo Go flow.
+Expo Router and TypeScript customer MVP for iOS and Android. The app starts in demo mode. Connected mode searches the customer API and offers native checkout for the configured test locker. No store registration, signing credentials, administrator login or Stripe keys are needed for the Expo Go flow.
 
 The welcome screen’s **Log in** button temporarily opens the University of Ottawa demo explorer directly. It creates no authenticated session. Account creation is disabled. Saved lockers are local to this installation and separate from reservation previews.
 
@@ -31,11 +31,34 @@ Choose **Settings → Connected API → Discover**. Only the device network used
 | Customer contract | Mobile behavior |
 |---|---|
 | GET /public/lockers/availability | Sends ISO startTime and endTime. Reads id, code and location. Filters locally by building or locker code. Supports disconnected, timeout, empty and access-denied states. |
-| POST /public/reservations/hold; GET /public/reservations/recovery and /:id; POST /:id/cancel | Inspected, deferred until the mobile client can securely persist the 32-byte bearer proof and UUID creation key before sending a hold, then reconcile lost responses. |
-| POST /public/payments/create-intent | Deferred. The existing owner-bound Stripe intent, webhook confirmation, hold expiry and recovery flow need a mobile integration and test-mode verification. The demo never requests an intent or collects card details. |
-| GET /v1/customer/reservations/:id/access and customer unlock requests | Require verified ownership. Outside this MVP. No device requests or command controls are present. |
+| POST /public/reservations/hold; GET /public/reservations/recovery and /:id; POST /:id/cancel | The native app writes the ownership proof and creation UUID to SecureStore before creating a hold. Recovery preserves the original expiry. |
+| POST /public/payments/create-intent | The native checkout footer opens Stripe PaymentSheet on staging with a test publishable key. An authenticated reservation read establishes payment status. |
+| GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. Explicit unlock submission is restricted to native development builds against the local HTTPS simulator API. Staging is read-only for the digital key. |
 
-The API returns availability for a requested interval and may cache it for 30 seconds. It has no customer reservation-list endpoint and does not supply map coordinates, floor information or prices in availability. Connected lockers end at details. Demo reservations persist locally in AsyncStorage and are labeled separately from server bookings. Future native credentials belong in protected OS storage.
+The app keeps live receipts in SecureStore and retrieves their server state individually. It keeps demo reservations in AsyncStorage.
+
+## Native test payments on iPhone
+
+Set these values in `services/mobile/.env.local` and restart Metro. Use the publishable key from the same Stripe test account as the existing staging API. Store only the publishable Stripe key in the mobile environment.
+
+```dotenv
+EXPO_PUBLIC_API_BASE_URL=https://staging.lockerreserve.com/api
+EXPO_PUBLIC_TEST_LOCKER_ID=518cf2f3-c0db-46b0-8138-f579f76aac3c
+EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_REPLACE_WITH_STAGING_TEST_KEY
+```
+
+Use the existing Xcode development build. For this SDK version, the static-linkage Podfile must set `$StripeDisableSPM = true` at the top before installing pods. Keep the existing signing configuration and registered `lockerreserve` URL scheme.
+
+```sh
+cd services/mobile
+(cd ios && pod install --repo-update)
+open ios/LockerReserve.xcworkspace
+npx expo start --dev-client --clear
+```
+
+Select the **LockerReserve** scheme and your connected iPhone in Xcode, then press **⌘R**. This build uses `lockerreserve://stripe-redirect` as its PaymentSheet return URL. Apple Pay and Google Pay are outside this checkout configuration.
+
+For an isolated simulator digital-key fixture, use a trusted HTTPS API at `https://localhost:3443`, set `EXPO_PUBLIC_TEST_LOCKER_ID` to the fixture locker UUID and omit the Stripe key. Use a native development build, an API with simulated hardware, and a server-verified fixture reservation. The staging app never submits customer unlock commands.
 
 ## Verify
 
@@ -50,4 +73,4 @@ npm run export
 
 The browser suite starts its own loopback Expo server on port 8193, intercepts connected availability and blocks external requests. It exercises checkout, persistence, date selection, conflict filtering, API errors, and navigation guards. Export builds Metro bundles for iOS, Android and web into the ignored dist directory. A physical-device smoke test should cover safe areas, text scaling, VoiceOver/TalkBack, Wi-Fi interruption and restarting the app.
 
-The campus photo is extracted from the existing repository Figma prototype, and the map is an illustrative schematic. Confirm distribution rights for the photo before a public release. Stripe native checkout, secure owner recovery, server-confirmed reservation history, device testing and store signing remain separate milestones.
+The campus photo is extracted from the existing repository Figma prototype, and the map is an illustrative schematic. Confirm distribution rights for the photo before a public release. Native Stripe test-mode acceptance, isolated simulator unlock acceptance and store signing remain pending.
