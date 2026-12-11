@@ -94,7 +94,7 @@ export class Harness {
     for (const id of this.app.get(SchedulerRegistry).getIntervals())
       this.app.get(SchedulerRegistry).deleteInterval(id);
   }
-  async reset() {
+  async reset(lockerId?: string) {
     if (!this.ownsLease) throw new Error('Test isolation lease not acquired');
     jest.useRealTimers();
     this.now = Date.now();
@@ -128,7 +128,7 @@ export class Harness {
     this.eventNumber = 0;
     this.lockerId = (
       await this.db.locker.create({
-        data: { code: 'E2E-101', location: 'test-only' },
+        data: { id: lockerId, code: 'E2E-101', location: 'test-only' },
       })
     ).id;
     await this.db.lockerDevice.create({
@@ -178,13 +178,14 @@ export class Harness {
   availability(range = this.range()) {
     return this.http().get('/public/lockers/availability').query(range);
   }
-  heartbeat(doorState = 'CLOSED', outputState = 'INACTIVE') {
+  heartbeat(doorState = 'CLOSED', outputState = 'INACTIVE', observedAtMs?: number) {
     return this.http()
       .post('/v1/device/heartbeat')
       .set('Authorization', `Bearer ${this.token}`)
       .send({
         doorState,
         outputState,
+        observedAtMs,
         firmwareVersion: 'e2e-simulator',
         actuationEnabled: true,
         maxPulseMs: 5000,

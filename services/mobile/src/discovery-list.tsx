@@ -1,5 +1,6 @@
+import { router } from "expo-router";
 import { LockerLogo } from "./locker-logo";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -16,13 +17,12 @@ import {
 } from "lucide-react-native";
 import {
   available,
-  customerDiscoverable,
   dateLabel,
-  readAvailability,
+  testLockerId, testLockerLocation, availabilityState, availabilityColor, availabilityLabel, lockerDisplayCode,
   timeLabel,
-  validSlot,
   type Locker,
 } from "./model";
+import { visibleInDiscovery } from "./live-availability";
 import { useSession } from "./session";
 import { LockerPicker } from "./locker-picker";
 import { TimePicker } from "./time-picker";
@@ -36,7 +36,7 @@ export function DiscoveryList({
 }) {
   const {
     mode, slot, bookings, ready, error: storageError,
-    retry, changeSlot,
+    retry, changeSlot, liveAvailability,
   } = useSession();
 
   const [query, setQuery] = useState("");
@@ -45,64 +45,18 @@ export function DiscoveryList({
   const [dismissedStart, setDismissedStart] =
     useState<number | null>(null);
   const [height, setHeight] = useState(0);
-  const [attempt, refresh] = useState(0);
-  const [result, setResult] = useState<{
-    key: string;
-    rows: Locker[];
-    error?: string;
-  }>();
-
   const demo = mode === "demo";
   const valid = useSlotValidity(slot);
   const showTimePicker =
     editingTime || (!valid && dismissedStart !== slot.start);
-  const key = [mode, slot.start, slot.hours, slot.immediate, attempt].join("-");
-
-  useEffect(() => {
-    if (mode !== "live" || !validSlot(slot)) return;
-
-    const ctrl = new AbortController();
-    let active = true;
-    const timer = setTimeout(() => ctrl.abort(), 10000);
-
-    readAvailability(
-      process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
-      slot,
-      ctrl.signal,
-    )
-      .then((rows) => {
-        if (active) setResult({ key, rows });
-      })
-      .catch((e: Error) => {
-        if (active) setResult({
-          key,
-          rows: [],
-          error: ctrl.signal.aborted
-            ? "Request timed out. Check your connection."
-            : e.message,
-        });
-      })
-      .finally(() => clearTimeout(timer));
-
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      ctrl.abort();
-    };
-  }, [mode, slot, key]);
-
-  const rows = demo
-    ? available(slot, bookings)
-    : result?.key === key ? result.rows : [];
-
-  const error = demo
-    ? storageError
-    : result?.key === key ? result.error : undefined;
-
-  const loading = demo ? !ready : result?.key !== key;
+  const { known, owned, refresh } = liveAvailability;
+  const rows = demo ? available(slot, bookings) : liveAvailability.rows;
+  const error = demo ? storageError : liveAvailability.error;
+  const loading = demo ? !ready : liveAvailability.loading;
+  const stateFor = (locker: Locker) => demo ? "available" : availabilityState(locker.id, rows, known, owned);
 
   const filtered = rows.filter((l) =>
-    (demo || customerDiscoverable(l)) && (l.location + " " + l.code)
+    (demo || visibleInDiscovery(l) || l.id === owned?.lockerId) && (l.location + " " + lockerDisplayCode(l))
       .toLowerCase()
       .includes(query.trim().toLowerCase())
   );
@@ -119,7 +73,7 @@ export function DiscoveryList({
             accessibilityLabel="Back to locker list"
             onPress={() => {
               setChosen(null);
-              refresh((n) => n + 1);
+              refresh();
             }}
             style={[s.row, { minHeight: 44 }]}
           >
@@ -131,7 +85,7 @@ export function DiscoveryList({
             <Text style={s.heading}>{chosen.location}</Text>
             <LockerPicker
               key={mode + ":" + chosen.id}
-              location={chosen.location}
+              location={chosen.id === testLockerId ? testLockerLocation : chosen.location}
               initialLockerId={chosen.id}
               maxHeight={Math.max(0, height - 118)}
             />
@@ -206,7 +160,7 @@ export function DiscoveryList({
                     label="Retry"
                     secondary
                     onPress={() =>
-                      demo ? retry() : refresh((n) => n + 1)
+                      demo ? retry() : refresh()
                     }
                   />
                 </View>
@@ -218,7 +172,8 @@ export function DiscoveryList({
               ) : (
                 <>
                   <Text style={s.label}>
-                    {filtered.length} AVAILABLE
+                    {!demo && !liveAvailability.complete && !rows.length ? "Availability unknown"
+                      : `${filtered.filter((locker) => stateFor(locker) === "available").length} AVAILABLE`}
                   </Text>
 
                   {filtered.map((locker) => (
@@ -226,9 +181,9 @@ export function DiscoveryList({
                       key={locker.id}
                       accessibilityRole="button"
                       accessibilityLabel={
-                        locker.code + " at " + locker.location
+                        lockerDisplayCode(locker) + " at " + locker.location
                       }
-                      onPress={() => setChosen(locker)}
+                      onPress={() => stateFor(locker) === "owned" && owned ? router.push({ pathname: "/live-reservation", params: { id: owned.id } }) : setChosen(locker)}
                       style={[s.card, s.row, {
                         padding: 12,
                       }]}
@@ -236,15 +191,15 @@ export function DiscoveryList({
                       <LockerLogo />
 
                       <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                        <Text numberOfLines={1} style={s.strong}>{locker.code}</Text>
+                        <Text numberOfLines={1} style={s.strong}>{lockerDisplayCode(locker)}</Text>
                         <Text numberOfLines={2} style={{ color: c.sub }}>
                           {locker.location}
                         </Text>
                         <Text style={{
-                          color: c.green,
+                          color: availabilityColor[stateFor(locker)],
                           fontSize: 12,
                         }}>
-                          ● Available
+                          ● {stateFor(locker) === "owned" ? "Resume checkout" : availabilityLabel[stateFor(locker)]}
                         </Text>
                       </View>
 

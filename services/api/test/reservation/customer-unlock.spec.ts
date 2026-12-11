@@ -1,5 +1,6 @@
 import { randomUUID, randomBytes } from 'node:crypto';
 import { RedisCacheService } from '../../src/cache/redis-cache.service';
+import { physicalPilotLockerId } from '../../src/customer/access-policy';
 import { Harness } from './harness';
 
 const h = new Harness();
@@ -236,6 +237,63 @@ it('uses inclusive start and exclusive end, caps delivery near the end and retai
   );
   h.advance(24 * 3600000);
   await status(b, cmd.body.commandId).expect(404);
+});
+
+it.each([false, true])('uses the server-owned 5000 ms pulse (delivery too late: %s)', async (late) => {
+  const previousOta = process.env.OTA_ENABLED;
+  const previousControl = process.env.OTA_WINDOW_CONTROL;
+  process.env.OTA_ENABLED = 'false';
+  process.env.OTA_WINDOW_CONTROL = 'false';
+  process.env.CUSTOMER_UNLOCK_PULSE_MS = '5000';
+  process.env.CUSTOMER_PILOT_LOCKER_ID = physicalPilotLockerId;
+  try {
+    // A display-name match on another locker must grant no privilege.
+    await h.db.locker.update({ where: { id: h.lockerId }, data: { displayName: 'L-001' } });
+    process.env.CUSTOMER_PILOT_UNTIL_MS = String(h.now + 600000);
+    const other = await book();
+    await pay(other);
+    await unlock(other).expect(403);
+    expect(await h.db.deviceCommand.count()).toBe(0);
+
+    await h.reset(physicalPilotLockerId);
+    const b = await book();
+    await unlock(b).expect(403);
+    await pay(b);
+    h.advance(3594000);
+    process.env.CUSTOMER_PILOT_UNTIL_MS = String(h.now + 600000);
+    await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+    delete process.env.CUSTOMER_PILOT_LOCKER_ID;
+    await unlock(b).expect(403);
+    process.env.CUSTOMER_PILOT_LOCKER_ID = physicalPilotLockerId;
+    expect((await ready(b).expect(200)).body).toMatchObject({ available: true, unlockMode: 'PHYSICAL' });
+    const key = randomUUID();
+    const accepted = await unlock(b, key).send({}).expect(202);
+    const lookup = await h.http().get(endpoint(b) + '/unlock-requests')
+      .set('Authorization', auth(b)).set('Idempotency-Key', key).expect(200);
+    expect(lookup.body.commandId).toBe(accepted.body.commandId);
+    expect((await unlock(b, key).expect(202)).body.commandId).toBe(accepted.body.commandId);
+    expect(await h.db.deviceCommand.count()).toBe(1);
+    delete process.env.CUSTOMER_PILOT_LOCKER_ID;
+    await h.next().expect(204);
+    await unlock(b).expect(403);
+    process.env.CUSTOMER_PILOT_LOCKER_ID = physicalPilotLockerId;
+    if (late) {
+      h.advance(1000);
+      await h.next().expect(204);
+    } else {
+      expect((await h.next().expect(200)).body.pulseMs).toBe(5000);
+      h.advance(5000);
+      await h.result(accepted.body.commandId).expect(200);
+      expect((await status(b, accepted.body.commandId).expect(200)).body.status).toBe('OUTPUT_PULSE_COMPLETED');
+    }
+  } finally {
+    delete process.env.CUSTOMER_PILOT_LOCKER_ID;
+    delete process.env.CUSTOMER_PILOT_UNTIL_MS;
+    if (previousControl === undefined) delete process.env.OTA_WINDOW_CONTROL;
+    else process.env.OTA_WINDOW_CONTROL = previousControl;
+    if (previousOta === undefined) delete process.env.OTA_ENABLED;
+    else process.env.OTA_ENABLED = previousOta;
+  }
 });
 
 it('serializes identical and distinct requests, preserves result on retry, and reports cooldown', async () => {

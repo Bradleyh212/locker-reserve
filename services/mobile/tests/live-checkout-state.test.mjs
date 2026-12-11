@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clearableReceipt, holdClock, holdRemaining, reservationLabel, reservationWindowLabel, reservationListPresentation } from "../src/live-checkout-state.ts";
+import { clearableReceipt, holdClock, holdRemaining, reservationLabel, reservationWindowLabel, reservationListPresentation, reservationGroups, reservationGroup } from "../src/live-checkout-state.ts";
 const snapshot = { status: "HOLD", paymentState: "UNPAID", hasPayment: false, reconciliationRequired: false, expiresAt: "2030-01-01T12:10:00Z", serverNow: "2030-01-01T12:00:00Z" };
 test("hold clock uses server deadline and elapsed monotonic time", () => {
   assert.equal(holdRemaining(snapshot, 100, 100), 600000);
@@ -22,7 +22,7 @@ test("customer labels preserve payment uncertainty and terminal states", () => {
   assert.equal(reservationLabel({ ...snapshot, hasPayment: true }, 60000), "Checking payment status");
   assert.equal(reservationLabel({ ...snapshot, reconciliationRequired: true }, 60000), "Checking payment status");
   assert.equal(reservationLabel({ ...snapshot, status: "CANCELLED" }, 0), "Cancelled");
-  assert.equal(reservationLabel({ ...snapshot, status: "EXPIRED" }, 0), "Expired");
+  assert.equal(reservationLabel({ ...snapshot, status: "EXPIRED" }, 0), "Expired unpaid hold");
   assert.notEqual(reservationLabel({ ...snapshot, status: "CONFIRMED" }, 0), "Confirmed");
   assert.equal(reservationLabel({ ...snapshot, status: "CONFIRMED", hasPayment: true, paymentState: "SUCCEEDED" }, 0), "Confirmed");
 });
@@ -44,4 +44,19 @@ test("only verified terminal unpaid receipts move to past; unresolved holds stay
     assert.equal(reservationListPresentation({ ...terminal, hasPayment: true }, 0).past, false);
   }
   assert.equal(reservationListPresentation(null, 0).action, "Check reservation status");
+});
+
+test("reservation sections show active, pending, upcoming and past in order", () => {
+  const now = Date.parse(snapshot.serverNow);
+  const paid = { ...snapshot, status: "CONFIRMED", hasPayment: true, paymentState: "SUCCEEDED" };
+  const window = (start, end) => ({ startTime: new Date(now + start).toISOString(), endTime: new Date(now + end).toISOString() });
+  const upcoming = { ...paid, ...window(1000, 60000) };
+  const active = { ...paid, ...window(-1000, 60000) };
+  const completed = { ...paid, ...window(-60000, -1000) };
+  const expired = { ...snapshot, status: "EXPIRED" };
+  const cancelled = { ...snapshot, status: "CANCELLED" };
+  const displayed = reservationGroups.flatMap((group) =>
+    [upcoming, completed, expired, active, cancelled, snapshot].filter((value) => reservationGroup(value, now) === group));
+  assert.deepEqual(displayed, [active, snapshot, upcoming, completed, expired, cancelled]);
+  assert.equal(reservationGroup({ ...expired, reconciliationRequired: true }, now), "pending");
 });

@@ -24,6 +24,8 @@ def verify(c):
     api = s['api']['environment']
     proxy = s['caddy']['environment']
     require(api['DEVICE_MAX_PULSE_MS'] == '5000' and api['CUSTOMER_UNLOCK_PULSE_MS'] == '0', 'Expected administrator test ceiling 5000 and customer ceiling zero')
+    require(not api.get('CUSTOMER_PILOT_LOCKER_ID') and not api.get('CUSTOMER_PILOT_UNTIL_MS'),
+            'Standard release must omit customer pilot configuration')
     require(api.get('ADMIN_UNLOCK_COOLDOWN_MS') in ('5000', '30000'), 'Invalid administrator cooldown')
     require(all(api.get(k) in ('true', 'false') for k in ('DEVICE_WSS_ENABLED', 'ADMIN_SSE_ENABLED')),
             'Invalid real-time transport setting')

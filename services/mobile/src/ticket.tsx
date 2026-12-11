@@ -1,6 +1,6 @@
 import { Text, View } from "react-native";
 import { LockKeyhole } from "lucide-react-native";
-import { dateLabel, hour, timeLabel, type Locker, type Slot } from "./model";
+import { dateLabel, lockerDisplayCode, hour, timeLabel, type Locker, type Slot } from "./model";
 import { c, Copy, s } from "./ui";
 export function Ticket({ locker, slot }: { locker: Locker; slot: Slot }) {
   return (
@@ -12,7 +12,7 @@ export function Ticket({ locker, slot }: { locker: Locker; slot: Slot }) {
           <LockKeyhole color={c.red} />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={s.heading}>{locker.code}</Text>
+          <Text style={s.heading}>{lockerDisplayCode(locker)}</Text>
           <Copy>{locker.location}</Copy>
         </View>
       </View>

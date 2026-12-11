@@ -87,6 +87,7 @@ export class DashboardService {
 			recentReservations: recentReservations.map((reservation) => ({
 				id: reservation.id,
 				lockerCode: reservation.locker.code,
+				lockerDisplayName: reservation.locker.displayName,
 				startTime: reservation.startTime,
 				endTime: reservation.endTime,
 				expiresAt: reservation.expiresAt,

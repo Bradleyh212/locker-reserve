@@ -18,6 +18,7 @@ import {
   type Mode,
   type Slot,
 } from "./model";
+import { useLiveAvailability } from "./live-availability";
 const key = "lockerreserve.demo.bookings.v1";
 function useStore() {
   const [mode, setMode] = useState<Mode>(
@@ -38,6 +39,7 @@ function useStore() {
     start: firstStart(),
     hours: 2,
   }));
+  const liveAvailability = useLiveAvailability(mode, slot);
   const [selected, select] = useState<Locker | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [ready, setReady] = useState(false);
@@ -95,6 +97,7 @@ function useStore() {
     }
   }
   return {
+    liveAvailability,
     discovery,
     setDiscoveryList: (list: boolean) =>
       setDiscovery((current) => ({ ...current, list, target: undefined })),
@@ -107,6 +110,7 @@ function useStore() {
     mode,
     changeMode: (value: Mode) => {
       select(null);
+      liveAvailability.refresh();
       if (value === "live") {
         setSlot((current) => current.immediate
           ? { start: firstStart(), hours: current.hours }
@@ -117,6 +121,7 @@ function useStore() {
     slot,
     changeSlot: (value: Slot) => {
       select(null);
+      liveAvailability.refresh();
       setSlot(mode === "live" && value.immediate
         ? { start: firstStart(), hours: value.hours }
         : value);

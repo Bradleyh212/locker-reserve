@@ -1,3 +1,4 @@
+import { availabilityState, availabilityColor, availabilityLabel, lockerDisplayCode, testLockerId, testLockerLocation } from "./model";
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
@@ -11,7 +12,6 @@ import {
 import MapView, { type LatLng } from "react-native-maps";
 import { useSession } from "./session";
 import { liveTestLockerConfigured } from "./live-hold-storage";
-import { testLockerId, testLockerLocation } from "./model";
 import * as Location from "expo-location";
 import * as SecureStore from "expo-secure-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -105,7 +105,10 @@ export function NativeCampusMap({
   active, showDemo, onPlace,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const { mode, changeMode } = useSession();
+  const { mode, changeMode, liveAvailability } = useSession();
+  const physicalLocker = liveAvailability.rows.find((locker) => locker.id === testLockerId);
+  const physicalState = availabilityState(testLockerId, liveAvailability.rows, liveAvailability.known, liveAvailability.owned);
+  const physicalName = physicalLocker ? lockerDisplayCode(physicalLocker) : "Private prototype locker";
   const map = useRef<MapView>(null);
   const lastFix = useRef<LatLng | null>(null);
   const lastCentered = useRef<LatLng | null>(null);
@@ -494,12 +497,12 @@ export function NativeCampusMap({
           <Pressable
             key={pin.physical ? "physical" : pin.name}
             accessibilityRole="button"
-            accessibilityLabel={pin.physical ? "Select physical locker L-001" : "Select " + pin.name}
+            accessibilityLabel={pin.physical ? "Select " + physicalName + ", " + availabilityLabel[physicalState] : "Select " + pin.name}
             onPress={pin.physical ? selectHome : () => onPlace(pin.name)}
             style={{ position: "absolute", left: pin.x - 24, top: pin.y - 24,
               width: 48, height: 48 }}
           >
-            <LockerPin color={pin.physical ? "#16865D" : "#8F001A"} />
+            <LockerPin color={pin.physical ? availabilityColor[physicalState] : "#8F001A"} />
           </Pressable>
         ))}
       </View>
@@ -552,7 +555,7 @@ export function NativeCampusMap({
             disabled={saving}
             style={[styles.button, saving && { opacity: 0.5 }]}
           >
-            <MapPin size={22} color="#16865D" />
+            <MapPin size={22} color={availabilityColor[physicalState]} />
           </Pressable>
         )}
       </View>

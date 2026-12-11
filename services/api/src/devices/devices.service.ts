@@ -6,6 +6,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { customerPulseAllowed } from '../customer/access-policy';
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import {
@@ -80,7 +81,7 @@ export class DevicesService {
         firmwareVersion: true,
         actuationEnabled: true,
         maxPulseMs: true,
-        locker: { select: { code: true, isActive: true } },
+        locker: { select: { code: true, displayName: true, isActive: true } },
         commands: {
           orderBy: { issuedAt: 'desc' },
           take: 5,
@@ -269,6 +270,14 @@ export class DevicesService {
       return { commandId: c.id, status: 'QUEUED', expiresAt: c.expiresAt };
     });
   }
+  private async pilotMaintenanceClear(tx: Prisma.TransactionClient) {
+    const [state] = await tx.$queryRaw<{ clear: boolean }[]>`
+      SELECT NOT EXISTS (SELECT FROM "OtaWindowRequest" WHERE status IN ('QUEUED','APPLYING'))
+         AND NOT EXISTS (SELECT FROM "FirmwareUpdate" WHERE result='UNKNOWN' OR
+           (result IS NULL AND ("deliveredAt" IS NOT NULL OR "expiresAt">clock_timestamp()))) AS clear`;
+    return state?.clear === true;
+  }
+
   async checkPulse(
     tx: Prisma.TransactionClient,
     id: string,
@@ -307,13 +316,16 @@ export class DevicesService {
     if (!d) throw new NotFoundException();
     if (
       !d.enabled ||
-      (scope && d.lockerId !== scope.lockerId) ||
+      (scope && (d.lockerId !== scope.lockerId || !customerPulseAllowed(d.lockerId, b.pulseMs))) ||
       !d.locker.isActive ||
       !d.actuationEnabled ||
       b.pulseMs > d.maxPulseMs
     )
       throw new ForbiddenException('Device is not armed or locker is inactive');
+    if (scope && b.pulseMs === HARD_MAX_PULSE_MS && !(await this.pilotMaintenanceClear(tx)))
+      throw new ConflictException('OTA maintenance requires customer access to remain disabled');
     if (
+      (scope && b.pulseMs === HARD_MAX_PULSE_MS && (!isFresh(d.doorObservedAt) || !isFresh(d.outputObservedAt))) ||
       !d.lastSeen ||
       !isFresh(d.lastSeen) ||
       !isFresh(d.doorObservedAt ?? d.lastSeen) ||
@@ -364,6 +376,7 @@ export class DevicesService {
     const deadline = Math.min(
       issuedAt.getTime() + COMMAND_TTL_MS,
       scope ? scope.endTime.getTime() - b.pulseMs : Infinity,
+      scope && b.pulseMs === HARD_MAX_PULSE_MS ? Number(process.env.CUSTOMER_PILOT_UNTIL_MS) - b.pulseMs : Infinity,
     );
     if (deadline <= issuedAt.getTime())
       throw new ConflictException('Insufficient time remaining for this pulse');
@@ -382,6 +395,8 @@ export class DevicesService {
     },
   ) {
     const { lockerId, issuedAt, deadline } = await this.checkPulse(tx, id, b, scope);
+    if (scope && !customerPulseAllowed(lockerId, b.pulseMs))
+      throw new ForbiddenException('Customer access is unavailable');
     return tx.deviceCommand.create({
       data: {
         deviceId: id,
@@ -467,8 +482,9 @@ export class DevicesService {
       if (c.reservationId) {
         // One final MVCC snapshot; never acquire reservation locks after the device lock.
         const now = Date.now();
-        if (Number(process.env.CUSTOMER_UNLOCK_PULSE_MS) !== c.pulseMs)
+        if (!customerPulseAllowed(c.lockerId, c.pulseMs, now))
           return null;
+        if (c.pulseMs === HARD_MAX_PULSE_MS && !(await this.pilotMaintenanceClear(tx))) return null;
         const authorized = await tx.deviceCommand.count({
           where: {
             id: c.id,
@@ -487,6 +503,10 @@ export class DevicesService {
                 maxPulseMs: { gte: c.pulseMs },
                 doorState: 'CLOSED',
                 OR: [{ doorObservedAt: null }, { doorObservedAt: { gt: new Date(now - freshnessMs()), lte: new Date(now) } }],
+                ...(c.pulseMs === HARD_MAX_PULSE_MS && {
+                  doorObservedAt: { gt: new Date(now - freshnessMs()), lte: new Date(now) },
+                  outputObservedAt: { gt: new Date(now - freshnessMs()), lte: new Date(now) },
+                }),
                 outputState: 'INACTIVE',
                 lastSeen: {
                   gt: new Date(now - freshnessMs()),
@@ -513,7 +533,7 @@ export class DevicesService {
             },
           },
         });
-        if (!authorized || Date.now() >= c.expiresAt.getTime()) return null;
+        if (!authorized || !customerPulseAllowed(c.lockerId, c.pulseMs) || Date.now() >= c.expiresAt.getTime()) return null;
       }
       if (!c.deliveredAt) {
         await tx.deviceCommand.update({

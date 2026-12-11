@@ -1,6 +1,7 @@
 type Locker = {
 	id: string
 	code: string
+	displayName?: string | null
 	location: string
 	isActive: boolean
 	createdAt: string
@@ -27,7 +28,7 @@ export default function AvailabilityResults({
 			<div className="grid action-grid">
 				{lockers.map((locker) => (
 					<article key={locker.id} className="card card-pad">
-						<strong>{locker.code}</strong>
+						<strong>{locker.displayName ?? locker.code}</strong>
 						<p className="metric-note">{locker.location}</p>
 					</article>
 				))}

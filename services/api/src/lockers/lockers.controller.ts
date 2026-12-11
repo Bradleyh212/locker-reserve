@@ -7,6 +7,7 @@ import {
 	Post,
 	Query,
 	UseGuards,
+	ValidationPipe,
 } from '@nestjs/common'
 import { LockersService } from './lockers.service'
 import { CreateLockerDto } from './dto/create-locker.dto'
@@ -30,8 +31,16 @@ export class LockersController {
 	}
 
 	@Patch(':id')
-	update(@Param('id') id: string, @Body() dto: UpdateLockerDto) {
+	update(
+		@Param('id') id: string,
+		@Body(new ValidationPipe({ whitelist: true })) dto: UpdateLockerDto,
+	) {
 		return this.lockersService.update(id, dto)
+	}
+
+	@Patch(':id/map-location')
+	updateMapLocation(@Param('id') id: string, @Body() body: unknown) {
+		return this.lockersService.updateMapLocation(id, body)
 	}
 
 	@Get('availability')

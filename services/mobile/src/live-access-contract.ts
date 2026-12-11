@@ -1,10 +1,11 @@
-import { localBase, uuid } from "./live-hold-contract.ts";
+import { localBase, physicalId, stagingBase, uuid } from "./live-hold-contract.ts";
 import { liveReservationStatus } from "./live-checkout-state.ts";
 import type { Sample } from "./live-payment.ts";
 
 export type Command = { commandId: string; status: string; acknowledged: boolean };
 export type Readiness = {
   available: boolean; code: string; paymentState: string; serverNow: string;
+  unlockMode?: "PHYSICAL";
   retryAt?: string; commands: Command[];
   door: { state: string; observedAt: string | null; fresh: boolean } | null;
 };
@@ -23,6 +24,7 @@ export function parseCommand(input: unknown): Command {
 export function parseReadiness(input: unknown): Readiness {
   const r = input as Readiness;
   if (!r || typeof r.available !== "boolean" || typeof r.code !== "string" ||
+      (r.unlockMode !== undefined && r.unlockMode !== "PHYSICAL") ||
       typeof r.paymentState !== "string" || !timestamp(r.serverNow) ||
       (r.retryAt !== undefined && !timestamp(r.retryAt)) || !Array.isArray(r.commands) || r.commands.length > 10 ||
       (r.door !== null && (!r.door || !["OPEN", "CLOSED", "UNKNOWN"].includes(r.door.state) ||
@@ -40,7 +42,9 @@ export function canUnlock(
   base: string, sample: Sample, access: Readiness, observedAt: number, current: number,
 ) {
   const elapsed = Math.max(0, current - observedAt);
-  return base.replace(/\/$/, "") === localBase && access.available && access.code === "READY" &&
+  const origin = base.replace(/\/$/, "");
+  const enabled = origin === localBase || (origin === stagingBase && sample.value.lockerId === physicalId && access.unlockMode === "PHYSICAL");
+  return enabled && access.available && access.code === "READY" &&
     access.paymentState === "SUCCEEDED" && freshDoor(access, elapsed) === "CLOSED" &&
     liveReservationStatus(sample.value, Date.parse(access.serverNow) + elapsed) === "active";
 }

@@ -4,7 +4,8 @@ import { router, useFocusEffect } from "expo-router";
 import { LockKeyhole } from "lucide-react-native";
 import { type Snapshot } from "./live-hold-contract";
 import { exclusive, loadArchivedReceipts, loadDraft, requestHold } from "./live-hold-storage";
-import { holdClock, holdRemaining, reservationLabel, reservationWindowLabel, reservationListPresentation, serverTime, liveReservationStatus } from "./live-checkout-state";
+import { holdClock, holdRemaining, reservationLabel, reservationWindowLabel, reservationListPresentation, serverTime, liveReservationStatus, reservationGroups, reservationGroup } from "./live-checkout-state";
+import { lockerDisplayCode } from "./model";
 import { c, s } from "./ui";
 
 type State = { kind: "loading" | "empty" | "unknown" } | { kind: "receipt"; value: Snapshot; observedAt: number };
@@ -17,8 +18,8 @@ export function useHoldClock() {
   return now;
 }
 type Receipt = { value: Snapshot; observedAt: number };
-export function LiveReservationSummary({ renderConfirmed }: {
-  renderConfirmed: (value: Snapshot, serverNow: number) => ReactNode;
+export function LiveReservationSummary({ renderReceipt }: {
+  renderReceipt: (value: Snapshot, serverNow: number, observedAt: number) => ReactNode;
 }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [archived, setArchived] = useState<Receipt[]>([]);
@@ -64,37 +65,22 @@ export function LiveReservationSummary({ renderConfirmed }: {
   if (state.kind === "loading") return <Text style={styles.note}>Checking live reservations…</Text>;
   const receipt = state.kind === "receipt" ? state : null;
   const snapshot = receipt?.value ?? null;
-  const confirmed = [...(receipt ? [receipt] : []), ...archived].flatMap((entry) => {
+  const cards = [...(receipt ? [receipt] : []), ...archived].map((entry) => {
     const at = serverTime(entry.value, entry.observedAt, now.monotonic);
-    const status = liveReservationStatus(entry.value, at);
-    return ["active", "upcoming", "expired", "cancelled"].includes(status)
-      ? [{ entry, at, status }] : [];
+    return { entry, at, group: reservationGroup(entry.value, at) };
   });
-  const currentIsCard = !!receipt && confirmed.some(({ entry }) => entry === receipt);
-  const cards = <>
-    {["active", "upcoming", "expired", "cancelled"].map((status) => {
-      const group = confirmed.filter((item) => item.status === status);
-      if (!group.length) return null;
-      return <View key={status} style={{ gap: 10 }}>
-        {status !== "active" && <Text style={s.heading}>{status === "upcoming" ? "Upcoming" : status === "cancelled" ? "Cancelled" : "Past reservations"}</Text>}
-        {group.map(({ entry, at }) => <View key={entry.value.id}>{renderConfirmed(entry.value, at)}</View>)}
-      </View>;
-    })}
-    {historyUnavailable && <Text style={styles.note}>Some reservation history could not be verified.</Text>}
-  </>;
-  if (state.kind === "empty" || currentIsCard)
-    return <>{cards}{!confirmed.length && <Text style={styles.note}>No saved live reservation.</Text>}</>;
+  const needsRecovery = state.kind === "unknown" || cards.some(({ entry, group }) =>
+    entry === receipt && group === "pending");
   const pending = snapshot?.status === "HOLD";
   const remaining = state.kind === "receipt" && pending ? holdRemaining(state.value, state.observedAt, now.monotonic) : 0;
   const presentation = reservationListPresentation(snapshot, remaining);
-  return <View style={{ gap: 10 }}>
-    {cards}
+  const recoveryCard = <View style={{ gap: 10 }}>
     <Text style={s.heading}>{presentation.heading}</Text>
     <View style={s.card}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
         <View style={styles.icon}><LockKeyhole size={24} color={c.red} /></View>
         <View style={{ flex: 1, gap: 4 }}>
-          <Text style={s.strong}>{snapshot?.locker?.code ?? "Locker"}</Text><Text style={styles.note}>{snapshot?.locker?.location ?? "Saved reservation"}</Text>
+          <Text style={s.strong}>{snapshot?.locker ? lockerDisplayCode(snapshot.locker) : "Locker"}</Text><Text style={styles.note}>{snapshot?.locker?.location ?? "Saved reservation"}</Text>
         </View>
       </View>
       {snapshot ? <>
@@ -108,6 +94,23 @@ export function LiveReservationSummary({ renderConfirmed }: {
       </Pressable>
     </View>
   </View>;
+  return <>
+    {reservationGroups.map((group) => {
+      if (group === "pending") return needsRecovery ? <View key={group}>{recoveryCard}</View> : null;
+      const rows = cards.filter((card) => card.group === group).sort((a, b) => {
+        if (group === "upcoming") return Date.parse(a.entry.value.startTime) - Date.parse(b.entry.value.startTime);
+        const endDifference = Date.parse(a.entry.value.endTime) - Date.parse(b.entry.value.endTime);
+        return group === "active" ? endDifference : -endDifference;
+      });
+      if (!rows.length) return null;
+      return <View key={group} style={{ gap: 10 }}>
+        {group !== "active" && <Text style={s.heading}>{group === "upcoming" ? "Upcoming" : "Past reservations"}</Text>}
+        {rows.map(({ entry, at }) => <View key={entry.value.id}>{renderReceipt(entry.value, at, entry.observedAt)}</View>)}
+      </View>;
+    })}
+    {historyUnavailable && <Text style={styles.note}>Some reservation history could not be verified.</Text>}
+    {!cards.length && !needsRecovery && <Text style={styles.note}>No saved live reservation.</Text>}
+  </>;
 }
 const styles = StyleSheet.create({
   note: { fontSize: 14, color: c.sub },

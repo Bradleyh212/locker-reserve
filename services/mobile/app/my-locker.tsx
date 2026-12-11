@@ -1,7 +1,7 @@
 import { useHoldClock } from "../src/live-reservation-summary";
 import { useLiveDigitalKey } from "../src/live-digital-key";
 import { canUnlock, freshDoor, mayReplaceKey } from "../src/live-access-contract";
-import { liveCheckoutConfigured, localCustomerAccess } from "../src/live-hold-storage";
+import { liveCheckoutConfigured } from "../src/live-hold-storage";
 import { liveReservationStatus, receiptBooking, serverTime } from "../src/live-checkout-state";
 import { useSession } from "../src/session";
 import { Pressable,
@@ -14,6 +14,7 @@ import { useSaved } from "../src/saved";
 import { Bookmark } from "lucide-react-native";
 import {
   useCallback,
+  useRef,
   useState,
 } from "react";
 import { useLocalSearchParams } from "expo-router";
@@ -23,6 +24,7 @@ import {
   reservationStatus,
   dateLabel,
   timeLabel,
+  lockerDisplayCode,
 } from "../src/model";
 import {
   Button, c, Copy, Heading, Page, s,
@@ -60,10 +62,18 @@ export default function MyLocker() {
   );
   const { id, live } = useLocalSearchParams<{ id: string; live?: string }>();
   const isLive = live === "1";
+  const [screenStart] = useState(() => performance.now());
+  const artworkReported = useRef(false);
+  const reportArtwork = () => {
+    if (isLive && __DEV__ && !artworkReported.current) {
+      artworkReported.current = true;
+      console.info("My Locker · artwork loaded (ms)", Math.round(performance.now() - screenStart));
+    }
+  };
   const digital = useLiveDigitalKey(isLive && liveCheckoutConfigured() ? id : undefined);
   const { bookings, ready, error, mode } = useSession();
 
-  const liveReceipt = digital.state?.reservation;
+  const liveReceipt = digital.presentation;
   const booking = isLive ? (liveReceipt ? receiptBooking(liveReceipt.value) : undefined)
     : bookings.find((b) => b.id === id);
   const { wall: now, monotonic } = useHoldClock();
@@ -95,8 +105,10 @@ export default function MyLocker() {
     return (
       <Page back discoveryNav={false}>
         <Heading>My Locker</Heading>
+        {isLive && <Image onLoad={reportArtwork} accessible={false} source={require("../assets/locker-mark.png")}
+          resizeMode="contain" style={{ width: logoSize, height: logoSize, alignSelf: "center" }} />}
         <Copy>
-          {isLive ? "Checking the reservation. Live access is unavailable until verified." : error || (ready
+          {isLive ? digital.message || "Checking the reservation. Live access is unavailable until verified." : error || (ready
             ? "Reservation unavailable."
             : "Loading reservation...")}
         </Copy>
@@ -113,7 +125,7 @@ export default function MyLocker() {
   const elapsed = digital.state ? Math.max(0, monotonic - digital.state.observedAt) : Infinity;
   const door = access ? freshDoor(access, elapsed) : "UNKNOWN";
   const receiving = !!command && !mayReplaceKey(command);
-  const liveEnabled = !!(digital.state && access && localCustomerAccess() && !digital.sending &&
+  const liveEnabled = !!(digital.state && access && liveCheckoutConfigured() && !digital.sending &&
     !receiving && canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", digital.state.reservation,
       access, digital.state.observedAt, monotonic));
   const enabled = isLive ? liveEnabled : status === "active" && mode === "demo";
@@ -201,11 +213,11 @@ export default function MyLocker() {
     OUTCOME_UNKNOWN: "Unlock outcome unknown. Contact support.",
     REJECTED: "Unlock request rejected",
     FAILED: "Unlock request failed",
+    EXPIRED: "Unlock request expired",
   };
   const accessLabel = digital.sending ? "Checking unlock request…"
     : status === "upcoming" ? "Access opens at your reservation start"
     : status !== "active" ? "Reservation is not eligible for access"
-    : !localCustomerAccess() ? "Staging unlock is disabled"
     : access?.code === "COOLDOWN" && access.retryAt
       ? `Try after ${timeLabel(Date.parse(access.retryAt))}`
       : receiving ? "Checking previous unlock request"
@@ -265,6 +277,7 @@ export default function MyLocker() {
           />
         </Pressable>}
       </View>
+      {isLive && digital.refreshing && <Copy>Refreshing reservation and locker access…</Copy>}
       {!isLive && !!saved.error && <Copy>{saved.error}</Copy>}
 
       <View style={{
@@ -278,6 +291,7 @@ export default function MyLocker() {
           overflow: "hidden",
         }}>
           <Image
+            onLoad={reportArtwork}
             accessible={false}
             source={require("../assets/locker-mark.png")}
             resizeMode="contain"
@@ -308,7 +322,7 @@ export default function MyLocker() {
                 includeFontPadding: false,
               }}
             >
-              {booking.locker.code}
+              {lockerDisplayCode(booking.locker)}
             </Text>
           </View>
         </View>

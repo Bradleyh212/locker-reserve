@@ -153,7 +153,7 @@ export default function DeviceDrawer({
       <header className={styles.drawerHead}>
         <div>
           <h2 id="device-title">
-            {device ? "Locker " + device.locker.code : "Device unavailable"}
+            {device ? "Locker " + (device.locker.displayName ?? device.locker.code) : "Device unavailable"}
           </h2>
           {device && (
             <p className={styles.deviceId}>Device controls · {device.id}</p>
@@ -254,7 +254,7 @@ export default function DeviceDrawer({
                   >
                     <fieldset disabled={busy} className={styles.controls}>
                       <legend className="sr-only">
-                        Unlock test for {device.locker.code}
+                        Unlock test for {(device.locker.displayName ?? device.locker.code)}
                       </legend>
                       <PulseFields device={device} />
                       <button type="submit" className="button">

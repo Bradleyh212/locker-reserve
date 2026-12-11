@@ -7,7 +7,7 @@ export type Reservation = {
   endTime: string;
   expiresAt: string;
   serverNow: string;
-  locker: { code: string; location: string };
+  locker: { code: string; displayName?: string | null; location: string };
   status: "HOLD" | "CONFIRMED" | "CANCELLED" | "EXPIRED";
   paymentState: string;
   canPay: boolean;

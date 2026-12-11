@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripeReturnURL, isStripeReturn } from "../src/stripe-return.ts";
-import { localBase, stagingBase } from "../src/live-hold-contract.ts";
+import { localBase, physicalId, stagingBase } from "../src/live-hold-contract.ts";
 import { liveReservationStatus } from "../src/live-checkout-state.ts";
 import { payable, runPayment } from "../src/live-payment.ts";
 import { canUnlock, freshDoor, requestOnce } from "../src/live-access-contract.ts";
 
 const value = {
-  id: "0a85e983-39df-4d7b-aa88-bcd609bc43e2", amount: 1200, currency: "cad",
+  lockerId: physicalId, id: "0a85e983-39df-4d7b-aa88-bcd609bc43e2", amount: 1200, currency: "cad",
   status: "HOLD", paymentState: "UNPAID", hasPayment: true, canPay: true,
   reconciliationRequired: false, serverNow: "2026-12-10T12:00:00Z",
   expiresAt: "2026-12-10T12:10:00Z", startTime: "2026-12-10T12:15:00Z", endTime: "2026-12-10T13:15:00Z",
@@ -49,11 +49,16 @@ test("live reservations use server time and require verified payment", () => {
   assert.equal(liveReservationStatus({ ...paid, reconciliationRequired: true }, start), "unverified");
 });
 
-test("only a fresh paid local reservation and closed door can unlock", () => {
+test("local and explicitly enabled physical access require paid, fresh closed-door readiness", () => {
   const paid = { ...sample, value: { ...value, status: "CONFIRMED", paymentState: "SUCCEEDED" } };
   const readiness = { available: true, code: "READY", paymentState: "SUCCEEDED",
     serverNow: value.startTime, door: { state: "CLOSED", observedAt: value.startTime, fresh: true } };
   assert.equal(canUnlock(stagingBase, paid, readiness, 0, 0), false);
+  const physical = { ...readiness, unlockMode: "PHYSICAL" };
+  assert.equal(canUnlock(stagingBase, paid, physical, 0, 0), true);
+  assert.equal(canUnlock(stagingBase, sample, physical, 0, 0), false);
+  assert.equal(canUnlock(stagingBase, paid, { ...physical, available: false }, 0, 0), false);
+  assert.equal(canUnlock("https://example.invalid", paid, physical, 0, 0), false);
   assert.equal(canUnlock(localBase, sample, readiness, 0, 0), false);
   assert.equal(canUnlock(localBase, paid, readiness, 0, 0), true);
   assert.equal(canUnlock(localBase, paid, readiness, 0, 5001), false);
@@ -86,4 +91,19 @@ test("a server revocation during preparation prevents opening PaymentSheet", asy
     async () => ({ sample, secret: "fixture" }), async () => true,
     async () => assert.fail("revoked sheet presented"), () => 0);
   assert.equal(result.final, revoked);
+});
+
+test("owned presentation appears while key checks are pending and cannot authorize a different ID", async () => {
+  const { readKeyParts, rememberPresentation, presentationFor } = await import("../src/key-presentation.ts");
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  let completed = false;
+  const result = readKeyParts(async () => sample, () => pending, rememberPresentation)
+    .then(value => { completed = true; return value; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(presentationFor(value.id), sample);
+  assert.equal(presentationFor("other"), undefined);
+  assert.equal(completed, false);
+  finish(null);
+  assert.equal((await result).access, null);
 });

@@ -80,7 +80,7 @@ async function archiveReceipt(draft: Draft, id: string) {
   await SecureStore.deleteItemAsync(storageKey(), options);
 }
 
-export async function loadArchivedReceipts() {
+export async function loadArchivedReceipts(stopAtId?: string) {
   const index = storageKey() + ".history";
   const entries: ArchivedReceipt[] = [];
   const seen = new Set<string>();
@@ -95,13 +95,14 @@ export async function loadArchivedReceipts() {
     if (draft.key !== pointer || !uuid.test(entry.id) ||
         (entry.previous !== null && !uuid.test(entry.previous))) throw Error("Invalid reservation history");
     entries.push({ ...entry, draft });
+    if (entry.id === stopAtId) break;
     pointer = entry.previous;
   }
   return entries;
 }
 
 export async function loadReservationDraft(id: string) {
-  const archived = (await loadArchivedReceipts()).find((entry) => entry.id === id);
+  const archived = (await loadArchivedReceipts(id)).find((entry) => entry.id === id);
   return archived?.draft ?? await loadDraft();
 }
 

@@ -75,3 +75,31 @@ test('mandatory operator and reason validated before file or database writes', a
   assert.equal(fs.existsSync(f.args.tokenFile), false);
   assert.equal(f.events.length, 0);
 });
+
+test('staging customer pulses require an exact five-second opt-in with OTA off', t => {
+  const { configuration } = require('./runtime-config.cjs');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'staging-pulse-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const config = path.join(folder, 'api.json');
+  fs.writeFileSync(config, JSON.stringify({
+    DATABASE_URL: 'postgresql://fixture:fixture@db/locker_staging',
+    ADMIN_EMAIL: 'fixture@example.invalid',
+    ADMIN_PASSWORD_HASH: '$2b$fixture',
+    JWT_SECRET: 'x'.repeat(32),
+    STRIPE_SECRET_KEY: 'sk_test_fixture',
+    STRIPE_WEBHOOK_SECRET: 'whsec_fixture',
+  }));
+  const env = { STAGING_CONFIG_FILE: config, OTA_ENABLED: 'false', DEVICE_MAX_PULSE_MS: '5000' };
+  assert.equal(configuration(env).CUSTOMER_UNLOCK_PULSE_MS, '0');
+  assert.equal(configuration(env).DEVICE_MAX_PULSE_MS, '5000');
+  assert.throws(() => configuration({ ...env, CUSTOMER_UNLOCK_PULSE_MS: '5000' }));
+  const enabled = { ...env, CUSTOMER_UNLOCK_PULSE_MS: '5000', OTA_WINDOW_CONTROL: 'false',
+    CUSTOMER_PILOT_LOCKER_ID: '518cf2f3-c0db-46b0-8138-f579f76aac3c', CUSTOMER_PILOT_UNTIL_MS: String(Date.now() + 300000) };
+  assert.equal(configuration(enabled).CUSTOMER_UNLOCK_PULSE_MS, '5000');
+  assert.equal(configuration({ ...enabled, CUSTOMER_PILOT_UNTIL_MS: String(Date.now() - 1) }).CUSTOMER_UNLOCK_PULSE_MS, '0');
+  for (const override of [
+    { CUSTOMER_PILOT_LOCKER_ID: 'L-001' }, { CUSTOMER_PILOT_UNTIL_MS: '0' }, { OTA_WINDOW_CONTROL: 'true' },
+    { OTA_ENABLED: 'true' }, { OTA_ENABLED: undefined }, { DEVICE_MAX_PULSE_MS: '0' },
+    { CUSTOMER_UNLOCK_PULSE_MS: '5001' }, { CUSTOMER_UNLOCK_PULSE_MS: '200' },
+  ]) assert.throws(() => configuration({ ...enabled, ...override }), /pulse policy/);
+});

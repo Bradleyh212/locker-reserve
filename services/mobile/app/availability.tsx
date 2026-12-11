@@ -1,5 +1,4 @@
 import { router, useLocalSearchParams } from "expo-router";
-import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -15,13 +14,12 @@ import {
 } from "lucide-react-native";
 import {
   available,
-  customerDiscoverable,
   dateLabel,
-  readAvailability,
+  availabilityState, availabilityLabel, lockerDisplayCode,
   timeLabel,
   validSlot,
-  type Locker,
 } from "../src/model";
+import { visibleInDiscovery } from "../src/live-availability";
 import { useSession } from "../src/session";
 
 import { Button, c, Copy, Page, s } from "../src/ui";
@@ -33,61 +31,18 @@ export default function Availability() {
     select,
     ready,
     error: storageError,
-    retry,
+    retry, liveAvailability,
   } = useSession();
   const params = useLocalSearchParams<{ view?: string; q?: string }>();
   const query = params.q ?? "";
-  const [attempt, refresh] = useState(0);
-  const [result, setResult] = useState<{
-    key: string;
-    rows: Locker[];
-    error?: string;
-  }>();
-  const key = [mode, slot.start, slot.hours, attempt].join("-");
-  useEffect(() => {
-    if (mode !== "live") return;
-    const ctrl = new AbortController();
-    let active = true;
-    const timer = setTimeout(() => ctrl.abort(), 10000);
-    readAvailability(
-      process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
-      slot,
-      ctrl.signal,
-    )
-      .then((rows) => {
-        if (active) setResult({ key, rows });
-      })
-      .catch((e: Error) => {
-        if (active)
-          setResult({
-            key,
-            rows: [],
-            error: ctrl.signal.aborted
-              ? "Request timed out. Check your connection."
-              : e.message,
-          });
-      })
-      .finally(() => clearTimeout(timer));
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      ctrl.abort();
-    };
-  }, [mode, slot, key]);
-  const demo = mode === "demo",
-    rows = demo
-      ? available(slot, bookings)
-      : result?.key === key
-        ? result.rows
-        : [];
-  const error = demo
-    ? storageError
-    : result?.key === key
-      ? result.error
-      : undefined;
-  const loading = demo ? !ready : result?.key !== key;
+  const demo = mode === "demo";
+  const { known, owned, refresh } = liveAvailability;
+  const rows = demo ? available(slot, bookings) : liveAvailability.rows;
+  const error = demo ? storageError : liveAvailability.error;
+  const loading = demo ? !ready : liveAvailability.loading;
+  const stateFor = (id: string) => demo ? "available" : availabilityState(id, rows, known, owned);
   const filtered = rows.filter((l) =>
-    (demo || customerDiscoverable(l)) && (l.location + " " + l.code)
+    (demo || visibleInDiscovery(l) || l.id === owned?.lockerId) && (l.location + " " + lockerDisplayCode(l))
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
@@ -132,7 +87,7 @@ export default function Availability() {
           <Button
             secondary
             label="Retry"
-            onPress={() => (demo ? retry() : refresh((n) => n + 1))}
+            onPress={() => (demo ? retry() : refresh())}
           />
         </View>
       ) : loading ? (
@@ -144,13 +99,19 @@ export default function Availability() {
         />
       ) : (
         <>
-          <Text style={s.label}>{filtered.length} AVAILABLE</Text>
+          <Text style={s.label}>{!demo && !liveAvailability.complete && !rows.length
+            ? "Availability unknown" : `${filtered.filter((l) => stateFor(l.id) === "available").length} AVAILABLE`}</Text>
           {filtered.map((l) => (
             <Pressable
               key={l.id}
               accessibilityRole="button"
-              accessibilityLabel={l.code + " at " + l.location}
+              disabled={stateFor(l.id) === "unavailable"}
+              accessibilityLabel={lockerDisplayCode(l) + " at " + l.location}
               onPress={() => {
+                if (stateFor(l.id) === "owned" && owned) {
+                  router.push({ pathname: "/live-reservation", params: { id: owned.id } });
+                  return;
+                }
                 select(l);
                 router.push("/locker");
               }}
@@ -166,8 +127,9 @@ export default function Availability() {
                 <LockKeyhole color={c.red} />
               </View>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text numberOfLines={1} style={s.strong}>{l.code}</Text>
+                <Text numberOfLines={1} style={s.strong}>{lockerDisplayCode(l)}</Text>
                 <Copy>{l.location}</Copy>
+                {!demo && <Copy>{stateFor(l.id) === "owned" ? "Resume checkout" : availabilityLabel[stateFor(l.id)]}</Copy>}
               </View>
               <ChevronRight size={20} color={c.sub} />
             </Pressable>

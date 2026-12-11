@@ -18,7 +18,7 @@ async function setup(page: Page, blocked = false) {
   const reservation = {
     id: "owned-reservation",
     lockerId: "assigned-locker",
-    locker: { code: "K-101", location: "Customer test location" },
+    locker: { code: "K-101", displayName: "L-001", location: "Customer test location" },
     startTime: new Date(now - 1000).toISOString(),
     endTime: new Date(now + 3600000).toISOString(),
     expiresAt: new Date(now + 600000).toISOString(),
@@ -161,7 +161,7 @@ test("retains the paid receipt as a digital key, persists request key before POS
 }) => {
   const state = await setup(page);
   await expect(
-    page.getByRole("heading", { name: "Digital key · K-101" }),
+    page.getByRole("heading", { name: "Digital key · L-001" }),
   ).toBeVisible();
   await expect(
     page.getByText("Customer test location", { exact: false }).last(),

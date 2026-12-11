@@ -1,3 +1,4 @@
+import { lockerDisplayCode } from "../src/model";
 import { router } from "expo-router";
 import { ArrowRight, Bookmark } from "lucide-react-native";
 import { Pressable, Text, View } from "react-native";
@@ -8,8 +9,10 @@ import { Button, Copy, Heading, Page, c, s } from "../src/ui";
 
 export default function SavedLockers() {
   const { items, ready, error, busy, retry, toggle } = useSaved();
-  const { mode, openDiscovery } = useSession();
-  const visible = items.filter((i) => i.mode === mode);
+  const { mode, openDiscovery, liveAvailability } = useSession();
+  const visible = items.filter((item) => item.mode === mode).map(({ locker }) =>
+    mode === "live" ? liveAvailability.rows.find((current) => current.id === locker.id) ?? locker : locker
+  );
 
   return (
     <Page>
@@ -33,13 +36,13 @@ export default function SavedLockers() {
             {visible.length === 1 ? "LOCKER" : "LOCKERS"}
           </Text>
 
-          {visible.map(({ locker }) => (
+          {visible.map((locker) => (
             <View key={locker.id} style={s.card}>
               <View style={s.row}>
                 <LockerLogo size={64} />
 
                 <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={s.heading}>{locker.code}</Text>
+                  <Text style={s.heading}>{lockerDisplayCode(locker)}</Text>
                   <Text style={{ color: c.sub, fontSize: 14 }}>
                     {locker.location}
                   </Text>
@@ -48,7 +51,7 @@ export default function SavedLockers() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={
-                    "Remove " + locker.code + " from saved lockers"
+                    "Remove " + lockerDisplayCode(locker) + " from saved lockers"
                   }
                   accessibilityState={{ disabled: busy }}
                   disabled={busy}
@@ -72,7 +75,7 @@ export default function SavedLockers() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={
-                  "Check availability for " + locker.code
+                  "Check availability for " + lockerDisplayCode(locker)
                 }
                 onPress={() => {
                   openDiscovery(true, locker);

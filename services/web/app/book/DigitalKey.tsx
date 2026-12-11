@@ -24,6 +24,7 @@ type Readiness = {
   serverNow: string;
   available: boolean;
   code: string;
+  unlockMode?: "PHYSICAL";
   retryAt?: string;
   commands: Command[];
   door: null | { state: string; observedAt: string | null; fresh: boolean };
@@ -48,6 +49,9 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     [backup, setBackup] = useState<PendingHold | null>(null),
     [saved, setSaved] = useState(false);
   const [lastRequest, setLastRequest] = useState<Command | null>(null);
+  const validUntil = useRef(0);
+  const freshnessTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const { lockerId, startTime, endTime } = record.reservation!;
   const busy = useRef(false),
     sequence = useRef(0);
   const headers = useCallback(
@@ -59,6 +63,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
   );
   const refresh = useCallback(async () => {
     const n = ++sequence.current;
+    const requestedAt = performance.now();
     const response = await fetch(
       apiUrl(`/v1/customer/reservations/${encodeURIComponent(id)}/access`),
       {
@@ -97,11 +102,26 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
       }
     }
     if (sequence.current !== n) return;
-    setState(data);
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname) &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(apiUrl("/"), window.location.origin).hostname);
+    const pilot = data.unlockMode === "PHYSICAL" && lockerId === "518cf2f3-c0db-46b0-8138-f579f76aac3c";
+    const newest = command ?? data.commands?.[0];
+    const resolved = Array.isArray(data.commands) && (!newest ||
+      ["OUTPUT_PULSE_COMPLETED", "REJECTED", "FAILED", "EXPIRED"].includes(newest.status));
+    validUntil.current = requestedAt + Math.min(5000, Date.parse(endTime) - Date.parse(data.serverNow));
+    const available = data.available === true && (local || pilot) && resolved &&
+      data.code === "READY" && data.paymentState === "SUCCEEDED" &&
+      data.door?.fresh === true && data.door.state === "CLOSED" &&
+      (local || Number.isFinite(Date.parse(data.door.observedAt))) &&
+      Date.parse(startTime) <= Date.parse(data.serverNow) && performance.now() < validUntil.current;
+    setState({ ...data, available });
     setLastRequest(command);
-    setVerified(true);
+    clearTimeout(freshnessTimer.current);
+    const remaining = requestedAt + 5000 - performance.now();
+    setVerified(remaining > 0);
+    freshnessTimer.current = setTimeout(() => setVerified(false), Math.max(0, remaining));
     setError("");
-  }, [id, creationKey, headers]);
+  }, [id, creationKey, headers, lockerId, startTime, endTime]);
   useEffect(() => {
     const invalidate = () => {
       sequence.current++;
@@ -144,6 +164,7 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     return () => {
       stopped = true;
       invalidate();
+      clearTimeout(freshnessTimer.current);
       clearInterval(timer);
       window.removeEventListener("focus", visible);
       window.removeEventListener("offline", stale);
@@ -151,7 +172,8 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
     };
   }, [refresh]);
   async function send(key: string) {
-    if (busy.current) return;
+    if (busy.current || !verified || !state?.available || document.visibilityState !== "visible" ||
+        performance.now() >= validUntil.current) return;
     busy.current = true;
     sequence.current++;
     setSending(true);
@@ -218,10 +240,10 @@ export default function DigitalKey({ record }: { record: PendingHold }) {
   return (
     <section
       className="card card-pad"
-      aria-label={`Digital key for ${record.reservation!.locker.code}`}
+      aria-label={`Digital key for ${record.reservation!.locker.displayName ?? record.reservation!.locker.code}`}
       style={{ marginTop: 12 }}
     >
-      <h3>Digital key · {record.reservation!.locker.code}</h3>
+      <h3>Digital key · {record.reservation!.locker.displayName ?? record.reservation!.locker.code}</h3>
       <p>
         {record.reservation!.locker.location} ·{" "}
         {formatDateTime(record.reservation!.startTime)} —{" "}

@@ -24,7 +24,10 @@ export function reservationLabel(s: Snapshot, remaining: number) {
   if (s.status === "CONFIRMED" && s.paymentState === "SUCCEEDED" && s.hasPayment)
     return "Confirmed";
   if (s.status === "CANCELLED" || s.status === "CANCELED") return "Cancelled";
-  if (s.status === "EXPIRED") return "Expired";
+  if (s.status === "EXPIRED") {
+    if (s.paymentState === "PROCESSING" || s.paymentState === "SUCCEEDED") return "Checking payment status";
+    return "Expired unpaid hold";
+  }
   return "Reservation status needs verification";
 }
 
@@ -63,8 +66,16 @@ export function liveReservationStatus(s: Snapshot, now: number) {
   return "expired";
 }
 
+export const reservationGroups = ["active", "pending", "upcoming", "past"] as const;
+
+export function reservationGroup(snapshot: Snapshot, now: number): typeof reservationGroups[number] {
+  const status = liveReservationStatus(snapshot, now);
+  if (status === "expired" || status === "cancelled") return "past";
+  return status === "unverified" ? "pending" : status;
+}
+
 export function receiptBooking(s: Snapshot): import("./model").Booking {
   const start = Date.parse(s.startTime);
   return { id: s.id, start, hours: (Date.parse(s.endTime) - start) / 3600000,
-    locker: { id: s.lockerId, code: s.locker?.code ?? "Locker", location: s.locker?.location ?? "Locker location" } };
+    locker: { id: s.lockerId, code: s.locker?.code ?? "Locker", displayName: s.locker?.displayName, location: s.locker?.location ?? "Locker location" } };
 }

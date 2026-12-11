@@ -1,4 +1,6 @@
-import { receiptBooking, liveReservationStatus } from "../src/live-checkout-state";
+import { rememberPresentation } from "../src/key-presentation";
+import { lockerDisplayCode } from "../src/model";
+import { receiptBooking, liveReservationStatus, reservationLabel } from "../src/live-checkout-state";
 import { liveCheckoutConfigured } from "../src/live-hold-storage";
 import { LiveReservationSummary } from "../src/live-reservation-summary";
 import { useEffect, useState } from "react";
@@ -73,7 +75,7 @@ function ActiveCard({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={"View active reservation " + booking.locker.code}
+      accessibilityLabel={"View active reservation " + lockerDisplayCode(booking.locker)}
       onPress={onOpen ?? (() => openReservation(booking))}
       style={({ pressed }) => [
         styles.activeCard,
@@ -88,7 +90,7 @@ function ActiveCard({
       <View style={s.between}>
         <View style={{ flex: 1, gap: 6 }}>
           <Text style={styles.lockerCode}>
-            {booking.locker.code}
+            {lockerDisplayCode(booking.locker)}
           </Text>
           <Text style={styles.activeCaption}>
             {booking.locker.location}
@@ -178,7 +180,7 @@ function ReservationRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={"View reservation " + booking.locker.code +
+      accessibilityLabel={"View reservation " + lockerDisplayCode(booking.locker) +
         ", " + reservationWindow(booking, now)}
       onPress={onOpen ?? (() => openReservation(booking))}
       style={({ pressed }) => [
@@ -194,7 +196,7 @@ function ReservationRow({
       </View>
 
       <View style={{ flex: 1, gap: 4 }}>
-        <Text style={s.strong}>{booking.locker.code}</Text>
+        <Text style={s.strong}>{lockerDisplayCode(booking.locker)}</Text>
         <Text style={styles.location}>
           {booking.locker.location}
         </Text>
@@ -244,14 +246,20 @@ export default function Reservations() {
   return (
     <Page showModeLabel={false}>
       <Heading>My reservations</Heading>
-      {liveCheckoutConfigured() && <LiveReservationSummary renderConfirmed={(value, serverNow) => {
+      {liveCheckoutConfigured() && <LiveReservationSummary renderReceipt={(value, serverNow, observedAt) => {
         const booking = receiptBooking(value);
         const status = liveReservationStatus(value, serverNow);
-        const open = () => router.push({ pathname: "/my-locker", params: { id: booking.id, live: "1" } });
+        const paid = value.hasPayment && value.paymentState === "SUCCEEDED";
+        const open = () => {
+          if (paid) {
+            rememberPresentation({ value, observedAt });
+            router.push({ pathname: "/my-locker", params: { id: booking.id, live: "1" } });
+          } else router.push({ pathname: "/live-reservation", params: { id: booking.id } });
+        };
         if (status === "active") return <ActiveCard booking={booking} now={serverNow} demo={false} onOpen={open} />;
         return <View style={styles.group}>
           <ReservationRow booking={booking} now={serverNow} past={status !== "upcoming"}
-            label={status === "upcoming" ? "Upcoming" : status === "cancelled" ? "Cancelled" : "Ended"} onOpen={open} />
+            label={status === "upcoming" ? "Upcoming" : paid && status === "expired" ? "Completed" : reservationLabel(value, 0)} onOpen={open} />
         </View>;
       }} />}
       {mode === "demo" && liveCheckoutConfigured() && <Text style={s.heading}>Demo reservations</Text>}

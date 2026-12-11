@@ -90,6 +90,31 @@ jobs:
         run: npx --no-install tsc --noEmit
       - run: npm run build
 
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/mobile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: services/mobile/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - name: Mobile browser regression on the isolated Expo server
+        if: github.event_name == 'pull_request'
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run test:e2e
+
   web:
     name: web
     runs-on: ubuntu-24.04
@@ -250,7 +275,7 @@ jobs:
 
   release-staging:
     if: github.repository == 'Bradleyh212/locker-reserve' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [api, web, firmware, dev-tooling, staging-verification]
+    needs: [api, mobile, web, firmware, dev-tooling, staging-verification]
     permissions:
       contents: read
       packages: write

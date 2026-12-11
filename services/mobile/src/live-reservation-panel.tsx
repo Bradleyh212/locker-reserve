@@ -1,11 +1,14 @@
+import { rememberPresentation } from "./key-presentation";
+import { invalidateLiveAvailability } from "./live-availability";
+import { lockerDisplayCode } from "./model";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { ArrowLeft, LockKeyhole } from "lucide-react-native";
 import Svg, { Circle } from "react-native-svg";
 import { parseSnapshot, type Draft, type Snapshot } from "./live-hold-contract";
-import { beginLiveCheckout, discardTerminal, exclusive, loadDraft, requestHold, requestOwned, localCustomerAccess } from "./live-hold-storage";
+import { beginLiveCheckout, discardTerminal, exclusive, loadDraft, loadReservationDraft, requestHold, requestOwned, localCustomerAccess } from "./live-hold-storage";
 import { clearableReceipt, holdClock, holdRemaining, reservationLabel, liveReservationStatus, serverTime } from "./live-checkout-state";
 import { useHoldClock } from "./live-reservation-summary";
 import { c } from "./ui";
@@ -21,6 +24,7 @@ function Action({ title, onPress, disabled = false, primary = false }: {
   </Pressable>;
 }
 export default function LiveReservationPanel() {
+  const { id } = useLocalSearchParams<{ id?: string }>();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [sample, setSample] = useState<{ value: Snapshot; observedAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,10 +45,12 @@ export default function LiveReservationPanel() {
     if (!quiet) { setBusy(true); setSnapshot(null); setMessage(""); }
     try {
       await exclusive(async () => {
-        const saved = await loadDraft(); setDraft(saved);
+        const saved = id ? await loadReservationDraft(id) : await loadDraft();
+        setDraft(saved);
         if (saved) {
           const observedAt = performance.now();
           const result = await requestHold(saved, "recover");
+          if (id && result?.id !== id) throw Error("Reservation unavailable");
           setSample(result ? { value: result, observedAt } : null);
           if (!result) setMessage("No matching hold found. Recover again or explicitly retry the same request.");
         }
@@ -52,7 +58,7 @@ export default function LiveReservationPanel() {
       });
     } catch { setSnapshot(null); setMessage("Recovery unavailable. No new hold was sent. Retry recovery."); }
     finally { lock.current = false; setBusy(false); }
-  }, [setSnapshot]);
+  }, [id, setSnapshot]);
   useFocusEffect(useCallback(() => {
     focused.current = true;
     void refresh();
@@ -127,7 +133,7 @@ export default function LiveReservationPanel() {
     } catch {
       setSnapshot(null);
       setMessage("Payment status could not be verified. Refresh before trying again.");
-    } finally { lock.current = false; setBusy(false); }
+    } finally { lock.current = false; setBusy(false); invalidateLiveAvailability(); }
   }
   const window = draft?.terms;
   const remaining = sample && snapshot?.status === "HOLD" ? holdRemaining(sample.value, sample.observedAt, now.monotonic) : 0;
@@ -137,7 +143,7 @@ export default function LiveReservationPanel() {
   const reservationStatus = sample
     ? liveReservationStatus(sample.value, serverTime(sample.value, sample.observedAt, now.monotonic)) : null;
   const digitalKey = checked && !busy && snapshot && ["active", "upcoming"].includes(reservationStatus ?? "");
-  const canRetry = checked && !busy && !snapshot && !!window && Date.parse(window.startTime) > now.wall;
+  const canRetry = !id && checked && !busy && !snapshot && !!window && Date.parse(window.startTime) > now.wall;
   const showPaymentFooter = snapshot?.status === "HOLD" && snapshot.paymentState === "UNPAID" && !snapshot.reconciliationRequired;
   const healthyHold = checked && !busy && !!sample && payable(sample, now.monotonic);
   return <SafeAreaView style={styles.page}>
@@ -145,10 +151,10 @@ export default function LiveReservationPanel() {
       <Pressable accessibilityRole="button" accessibilityLabel="Back" disabled={busy} onPress={() => router.canGoBack() ? router.back() : router.replace("/reservations")} style={styles.back}>
         <ArrowLeft size={23} color={c.red} /><Text style={styles.actionText}>Back</Text>
       </Pressable>
-      <Text accessibilityRole="header" style={styles.title}>{snapshot?.status === "HOLD" ? "Complete reservation" : "Reservation details"}</Text>
+      <Text accessibilityRole="header" style={styles.title}>{digitalKey ? "Reservation confirmed" : snapshot?.status === "HOLD" ? "Complete reservation" : "Reservation details"}</Text>
       <Text style={styles.caption}>{localCustomerAccess() ? "Local" : "Staging"} reservation · Stripe test mode.</Text>
       {window && <View style={styles.card}>
-        <View style={styles.row}><LockKeyhole color={c.red} size={32} /><View style={{ flex: 1 }}><Text style={styles.locker}>{snapshot?.locker?.code ?? "Locker"}</Text><Text style={styles.caption}>{snapshot?.locker?.location ?? "Saved reservation"}</Text></View></View>
+        <View style={styles.row}><LockKeyhole color={c.red} size={32} /><View style={{ flex: 1 }}><Text style={styles.locker}>{snapshot?.locker ? lockerDisplayCode(snapshot.locker) : "Locker"}</Text><Text style={styles.caption}>{snapshot?.locker?.location ?? "Saved reservation"}</Text></View></View>
         <View style={styles.line} />
         <Text style={styles.subtitle}>{new Date(window.startTime).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</Text>
         <Text style={styles.caption}>{new Date(window.startTime).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} – {new Date(window.startTime).toDateString() === new Date(window.endTime).toDateString() ? new Date(window.endTime).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : new Date(window.endTime).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</Text>
@@ -170,23 +176,23 @@ export default function LiveReservationPanel() {
           <Text style={styles.subtitle}>Payment summary</Text>
           <Text style={styles.caption}>{reservationLabel(snapshot, remaining)}</Text>
           <View style={styles.line} />
-          <View style={styles.row}><Text style={[styles.subtitle, { flex: 1 }]}>Total</Text><Text style={styles.subtitle}>{(snapshot.amount / 100).toFixed(2)} {snapshot.currency.toUpperCase()}</Text></View>
+          <View style={styles.row}><Text style={[styles.subtitle, { flex: 1 }]}>{digitalKey ? "Total paid" : "Total"}</Text><Text style={styles.subtitle}>{(snapshot.amount / 100).toFixed(2)} {snapshot.currency.toUpperCase()}</Text></View>
         </View>}
       </>}
       {!!message && <Text accessibilityRole="alert" style={styles.caption}>{message}</Text>}
       {busy && <Text style={styles.caption}>Contacting server…</Text>}
       {checked && !busy && !draft && !snapshot && <Text style={styles.caption}>No saved live reservation.</Text>}
-      {!healthyHold && <Action title="Refresh reservation" disabled={busy} onPress={() => void refresh()} />}
+      {!healthyHold && (!digitalKey || !!message) && <Action title="Refresh reservation" disabled={busy} onPress={() => void refresh()} />}
       {canRetry && <Action primary title="Retry same hold" onPress={() => Alert.alert("Create staging hold?", "Reserve real staging inventory temporarily. No charge or unlock.", [{ text: "Cancel", style: "cancel" }, { text: "Confirm hold", onPress: () => void createOrRetry() }])} />}
       {checked && !busy && unpaid && snapshot?.status === "HOLD" && <Pressable accessibilityRole="button" style={styles.cancelLink} onPress={() => Alert.alert("Cancel reservation?", "Release this temporary reservation.", [{ text: "Back", style: "cancel" }, { text: "Cancel reservation", style: "destructive", onPress: () => void cancelOrClear(false) }])}>
         <Text style={styles.actionText}>Cancel reservation</Text>
       </Pressable>}
-      {checked && !busy && snapshot && clearableReceipt(snapshot) && <Action title="Clear finished reservation" onPress={() => Alert.alert("Clear receipt?", "Only an expired or cancelled unpaid receipt can be cleared.", [{ text: "Back", style: "cancel" }, { text: "Clear", style: "destructive", onPress: () => void cancelOrClear(true) }])} />}
+      {checked && !busy && !id && snapshot && clearableReceipt(snapshot) && <Action title="Clear finished reservation" onPress={() => Alert.alert("Clear receipt?", "Only an expired or cancelled unpaid receipt can be cleared.", [{ text: "Back", style: "cancel" }, { text: "Clear", style: "destructive", onPress: () => void cancelOrClear(true) }])} />}
       {snapshot?.reconciliationRequired && <Text style={styles.caption}>Payment needs review. Contact support before paying again.</Text>}
-      {digitalKey && <Action primary title="Open My Locker" onPress={() => router.push({
-        pathname: "/my-locker", params: { id: snapshot.id, live: "1" },
-      })} />}
-      {!healthyHold && <Action title="My reservations" disabled={busy} onPress={() => router.replace("/reservations")} />}
+      {digitalKey && <Action primary title="Manage locker" onPress={() => {
+        if (sample) rememberPresentation(sample);
+        router.push({ pathname: "/my-locker", params: { id: snapshot.id, live: "1" } });
+      }} />}
     </ScrollView>
     {snapshot && showPaymentFooter && <View style={styles.paymentFooter}>
       <View style={styles.row}>

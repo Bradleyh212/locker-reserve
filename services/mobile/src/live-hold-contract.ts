@@ -13,7 +13,7 @@ export type Snapshot = {
   amount: number; currency: string; hasPayment: boolean;
   reconciliationRequired: boolean;
   canPay?: boolean;
-  locker?: { code: string; location: string };
+  locker?: { code: string; location: string; displayName?: string | null };
 };
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -53,7 +53,8 @@ export function parseSnapshot(value: unknown, d: Draft): Snapshot {
       typeof s.hasPayment !== "boolean" || typeof s.reconciliationRequired !== "boolean") throw Error("Unexpected server receipt");
   if (s.canPay !== undefined && typeof s.canPay !== "boolean") throw Error("Unexpected payment eligibility");
   if (s.locker !== undefined && (!s.locker || typeof s.locker.code !== "string" ||
-      typeof s.locker.location !== "string")) throw Error("Unexpected locker details");
+      typeof s.locker.location !== "string" ||
+      (s.locker.displayName != null && typeof s.locker.displayName !== "string"))) throw Error("Unexpected locker details");
   return s;
 }
 export class HoldRejected extends Error {

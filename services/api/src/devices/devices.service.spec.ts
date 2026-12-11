@@ -43,6 +43,46 @@ describe('device command boundaries', () => {
       commandReconciliations: [],
     });
   }
+  it('requires the scoped, unexpired pilot at both enqueue and delivery', async () => {
+    const lockerId = '518cf2f3-c0db-46b0-8138-f579f76aac3c';
+    const now = Date.now();
+    const config = {
+      CUSTOMER_UNLOCK_PULSE_MS: '5000', DEVICE_MAX_PULSE_MS: '5000',
+      OTA_ENABLED: 'false', OTA_WINDOW_CONTROL: 'false',
+      CUSTOMER_PILOT_LOCKER_ID: lockerId, CUSTOMER_PILOT_UNTIL_MS: String(now + 60000),
+    };
+    const prior = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+    Object.assign(process.env, config);
+    try {
+      ready();
+      const device = await db.lockerDevice.findUnique();
+      Object.assign(device, { lockerId, maxPulseMs: 5000, doorObservedAt: new Date(now), outputObservedAt: new Date(now) });
+      db.deviceCommandReconciliation = { findFirst: jest.fn().mockResolvedValue(null) };
+      db.$queryRaw.mockResolvedValue([{ clear: true }]);
+      const scope = { lockerId, reservationId: 'owner', endTime: new Date(now + 60000) };
+      const pulse = { pulseMs: 5000, reason: 'Synthetic supervised test' };
+      await expect(service.checkPulse(db, 'd', pulse, scope)).resolves.toMatchObject({ lockerId });
+      db.deviceCommand.findFirst.mockResolvedValue({ id: 'command', lockerId, deviceId: 'd',
+        reservationId: 'owner', pulseMs: 5000, issuedAt: new Date(now), expiresAt: new Date(now + 10000) });
+      db.deviceCommand.count.mockImplementation(async ({ where }: any) => where.reservationId ? 1 : 0);
+      await expect(service.next('d')).resolves.toMatchObject({ pulseMs: 5000 });
+      for (const overrides of [{ CUSTOMER_UNLOCK_PULSE_MS: '0' }, { CUSTOMER_PILOT_LOCKER_ID: 'L-001' },
+        { CUSTOMER_PILOT_UNTIL_MS: String(now) }, { OTA_ENABLED: 'true' }, { OTA_WINDOW_CONTROL: 'true' }]) {
+        Object.assign(process.env, config, overrides);
+        await expect(service.checkPulse(db, 'd', pulse, scope)).rejects.toThrow();
+        await expect(service.next('d')).resolves.toBeNull();
+      }
+      Object.assign(process.env, config);
+      db.$queryRaw.mockResolvedValue([{ clear: false }]);
+      await expect(service.checkPulse(db, 'd', pulse, scope)).rejects.toThrow(/OTA/);
+      await expect(service.next('d')).resolves.toBeNull();
+    } finally {
+      for (const [key, value] of Object.entries(prior)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
   it('reports server limits and unresolved commands to the dashboard', async () => {
     ready();
     const device = await db.lockerDevice.findUnique();
@@ -177,30 +217,40 @@ describe('device command boundaries', () => {
       service.enqueue('d', { pulseMs: 100, reason: 'bench' }, 'admin'),
     ).rejects.toThrow();
   });
-  it('waits five full seconds after the completion report in supervised bench mode', async () => {
+  it.each([false, true])('enforces the exact legacy cooldown deadline (short bench mode=%s)', async (short) => {
     jest.useFakeTimers();
-    process.env.DEVICE_BENCH_SHORT_COOLDOWN = '1';
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      DEVICE_BENCH_SHORT_COOLDOWN: short ? '1' : '0',
+    });
+    delete process.env.ADMIN_UNLOCK_COOLDOWN_MS;
     try {
-      ready();
       const command = {
-        issuedAt: new Date(Date.now() - 10000),
+        issuedAt: new Date(Date.now() - 5000),
         completedAt: new Date(),
         result: 'OUTPUT_PULSE_COMPLETED',
       };
-      const d = await db.lockerDevice.findUnique();
-      db.lockerDevice.findMany.mockResolvedValue([
-        { ...d, commands: [command] },
-      ]);
+      const deadline = short
+        ? command.completedAt.getTime() + 5000
+        : command.issuedAt.getTime() + 30000;
+      jest.setSystemTime(deadline - 1);
+      ready();
+      const device = await db.lockerDevice.findUnique();
+      db.lockerDevice.findMany.mockResolvedValue([{ ...device, commands: [command] }]);
       db.deviceCommand.findFirst.mockResolvedValue(command);
-      jest.advanceTimersByTime(4999);
+      db.deviceCommand.create.mockResolvedValue({ id: 'c' });
+      const enqueue = () => service.enqueue('d', { pulseMs: 100, reason: 'bench' }, 'admin');
       expect((await service.list())[0].unlock.allowed).toBe(false);
-      await expect(
-        service.enqueue('d', { pulseMs: 100, reason: 'bench' }, 'admin'),
-      ).rejects.toThrow();
+      await expect(enqueue()).rejects.toMatchObject({
+        response: { code: 'COOLDOWN', retryAt: new Date(deadline) },
+      });
+      expect(db.deviceCommand.create).not.toHaveBeenCalled();
       jest.advanceTimersByTime(1);
       expect((await service.list())[0].unlock.allowed).toBe(true);
+      await expect(enqueue()).resolves.toMatchObject({ status: 'QUEUED' });
+      expect(db.deviceCommand.create).toHaveBeenCalledTimes(1);
     } finally {
-      delete process.env.DEVICE_BENCH_SHORT_COOLDOWN;
+      env.restore();
       jest.useRealTimers();
     }
   });

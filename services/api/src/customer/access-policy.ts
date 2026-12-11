@@ -75,3 +75,19 @@ export function customerStatus(c: {
         : (c.result ?? (c.deliveredAt ? 'DELIVERY_ATTEMPTED' : 'PENDING')),
   };
 }
+
+// This is the provisioned Locker.id. Operator-editable names and codes confer no access.
+export const physicalPilotLockerId = '518cf2f3-c0db-46b0-8138-f579f76aac3c';
+
+export function customerPulseAllowed(lockerId: string, pulseMs: number, now = Date.now()) {
+  const env = process.env;
+  if (env.CUSTOMER_UNLOCK_PULSE_MS !== String(pulseMs) || pulseMs <= 0) return false;
+  if (pulseMs < 5000)
+    return lockerId !== physicalPilotLockerId && env.NODE_ENV !== 'production' && !env.STAGING_CONFIG_FILE &&
+      !env.CUSTOMER_PILOT_LOCKER_ID && !env.CUSTOMER_PILOT_UNTIL_MS;
+  const until = Number(env.CUSTOMER_PILOT_UNTIL_MS);
+  return pulseMs === 5000 && env.DEVICE_MAX_PULSE_MS === '5000' &&
+    env.OTA_ENABLED === 'false' && env.OTA_WINDOW_CONTROL === 'false' &&
+    env.CUSTOMER_PILOT_LOCKER_ID === physicalPilotLockerId && lockerId === physicalPilotLockerId &&
+    Number.isSafeInteger(until) && now + pulseMs < until && until <= now + 600000;
+}

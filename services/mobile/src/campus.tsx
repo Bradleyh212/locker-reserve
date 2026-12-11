@@ -2,7 +2,7 @@ import { webTouch, useVisualPreferences } from "./glass";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LockerPicker } from "./locker-picker";
 import { NativeCampusMap } from "./native-campus-map";
-import { usePathname } from "expo-router";
+import { router, usePathname } from "expo-router";
 import { DiscoveryList } from "./discovery-list";
 import {
   Animated,
@@ -22,7 +22,7 @@ import { ExplorerMenu } from "./explorer-menu";
 import { MapListSwitch } from "./map-list-switch";
 import { useSlide } from "./slider-motion";
 import { useSession } from "./session";
-import { available, validSlot } from "./model";
+import { availabilityColor, availabilityLabel, availabilityState, available, lockerDisplayCode, testLockerId, testLockerLocation, validSlot } from "./model";
 
 // Coordinates in the 402 × 874 Figma campus drawing. Locations are illustrative.
 const places = [
@@ -177,7 +177,7 @@ export function Campus() {
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const {
-    mode, slot, bookings, ready, error,
+    mode, slot, bookings, ready, error, liveAvailability,
     discovery, setDiscoveryList,
   } = useSession();
   const { list, revision } = discovery;
@@ -324,6 +324,9 @@ export function Campus() {
     mode === "demo" && ready && !error && validSlot(slot)
       ? available(slot, bookings).filter((l) => l.location === preview).length
       : null;
+  const physical = mode === "live" && preview === testLockerLocation;
+  const physicalLocker = liveAvailability.rows.find((locker) => locker.id === testLockerId);
+  const physicalState = availabilityState(testLockerId, liveAvailability.rows, liveAvailability.known, liveAvailability.owned);
   function select(next: string | null) {
     if (expanded) {
       expand(false);
@@ -454,8 +457,9 @@ export function Campus() {
               />
             )}
             <Text accessibilityRole="header" style={styles.place}>
-              {preview}
+              {physical && physicalLocker ? lockerDisplayCode(physicalLocker) : preview}
             </Text>
+            {physical && <Text style={{ color: availabilityColor[physicalState] }}>{availabilityLabel[physicalState]}</Text>}
             {count !== null && (
               <Text style={styles.description}>
                 {count === 0
@@ -517,11 +521,11 @@ export function Campus() {
               >
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => expand(true)}
+                  onPress={() => physical && physicalState === "owned" && liveAvailability.owned ? router.push({ pathname: "/live-reservation", params: { id: liveAvailability.owned.id } }) : expand(true)}
                   style={styles.button}
                 >
                   <Text style={styles.buttonText}>
-                    Choose a locker
+                    {physical && physicalState === "owned" ? "Resume checkout" : "Choose a locker"}
                   </Text>
                 </Pressable>
               </Animated.View>

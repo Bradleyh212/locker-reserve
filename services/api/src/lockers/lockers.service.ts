@@ -10,10 +10,11 @@ import { CreateLockerDto } from './dto/create-locker.dto'
 import { UpdateLockerDto } from './dto/update-locker.dto'
 import { CheckAvailabilityDto } from './dto/check-availability.dto'
 import { RedisCacheService } from '../cache/redis-cache.service'
+import { mapLocation } from './map-location'
 
-const LOCKERS_LIST_CACHE_KEY = 'lockers:list'
+const LOCKERS_LIST_CACHE_KEY = 'lockers:list:v2'
 const LOCKERS_LIST_CACHE_TTL_SECONDS = 60
-const LOCKERS_AVAILABILITY_CACHE_KEY_PREFIX = 'lockers:availability'
+const LOCKERS_AVAILABILITY_CACHE_KEY_PREFIX = 'lockers:availability:v2'
 const LOCKERS_AVAILABILITY_CACHE_TTL_SECONDS = 30
 
 @Injectable()
@@ -68,7 +69,12 @@ export class LockersService {
 		try {
 			const locker = await this.prisma.locker.update({
 				where: { id },
-				data: dto,
+				data: {
+					code: dto.code,
+					location: dto.location,
+					displayName: dto.displayName === undefined ? undefined : dto.displayName?.trim() || null,
+					isActive: dto.isActive,
+				},
 			})
 
 			await this.invalidateLockerCaches()
@@ -83,6 +89,26 @@ export class LockersService {
 		}
 	}
 
+	async updateMapLocation(id: string, body: unknown) {
+		const data = mapLocation(body)
+		try {
+			const locker = await this.prisma.locker.update({ where: { id }, data })
+			await this.invalidateLockerCaches()
+			return locker
+		} catch (e: any) {
+			if (e?.code === 'P2025') throw new NotFoundException('Locker not found')
+			throw e
+		}
+	}
+
+	async discover() {
+		return this.prisma.locker.findMany({
+			where: { isActive: true, mapPublished: true, latitude: { not: null }, longitude: { not: null } },
+			select: { id: true, code: true, displayName: true, location: true, latitude: true, longitude: true },
+			orderBy: { code: 'asc' },
+		})
+	}
+
 	async checkAvailability(dto: CheckAvailabilityDto) {
 		const start = new Date(dto.startTime)
 		const end = new Date(dto.endTime)
@@ -95,11 +121,12 @@ export class LockersService {
 			throw new BadRequestException('endTime must be after startTime')
 		}
 
+		if (dto.includeUnavailable === 'true') return this.liveAvailability(dto, start, end)
 		const cacheKey = this.availabilityCacheKey(dto, start, end)
-		const cached = await this.cache.get<Locker[]>(cacheKey)
+		const cached = await this.cache.get<Pick<Locker, 'id' | 'code' | 'displayName' | 'location' | 'isActive' | 'createdAt' | 'updatedAt'>[]>(cacheKey)
 
 		if (cached !== null) {
-			return cached
+			return cached.map(({ id, code, displayName, location, isActive, createdAt, updatedAt }) => ({ id, code, displayName, location, isActive, createdAt, updatedAt }))
 		}
 
 		const now = new Date()
@@ -135,6 +162,7 @@ export class LockersService {
 					notIn: unavailableLockerIds,
 				},
 			},
+			select: { id: true, code: true, displayName: true, location: true, isActive: true, createdAt: true, updatedAt: true },
 			orderBy: {
 				code: 'asc',
 			},
@@ -160,6 +188,33 @@ export class LockersService {
 		)}:end=${encodeURIComponent(end.toISOString())}:location=${encodeURIComponent(
 			location,
 		)}`
+	}
+
+	private async liveAvailability(dto: CheckAvailabilityDto, start: Date, end: Date) {
+		const [lockers] = await this.prisma.$transaction([this.prisma.locker.findMany({
+			where: {
+				isActive: true,
+				...(dto.location ? { location: dto.location } : {}),
+			},
+			select: {
+				id: true, code: true, displayName: true, location: true,
+				isActive: true, createdAt: true, updatedAt: true,
+				reservations: {
+					where: {
+						startTime: { lt: end },
+						endTime: { gt: start },
+						OR: [
+							{ status: ReservationStatus.CONFIRMED },
+							{ status: ReservationStatus.HOLD, expiresAt: { gt: new Date() } },
+						],
+					},
+					select: { id: true },
+					take: 1,
+				},
+			},
+			orderBy: { code: 'asc' },
+		})], { isolationLevel: 'RepeatableRead' })
+		return lockers.map(({ reservations, ...locker }) => ({ ...locker, available: reservations.length === 0 }))
 	}
 
 	private async invalidateLockerCaches() {

@@ -55,7 +55,7 @@ export class PaymentsService {
     return {
       id: r.id,
       lockerId: r.lockerId,
-      locker: { code: r.locker.code, location: r.locker.location },
+      locker: { code: r.locker.code, displayName: r.locker.displayName, location: r.locker.location },
       startTime: r.startTime,
       endTime: r.endTime,
       expiresAt: r.expiresAt,

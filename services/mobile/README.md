@@ -33,7 +33,7 @@ Choose **Settings → Connected API → Discover**. Only the device network used
 | GET /public/lockers/availability | Sends ISO startTime and endTime. Reads id, code and location. Filters locally by building or locker code. Supports disconnected, timeout, empty and access-denied states. |
 | POST /public/reservations/hold; GET /public/reservations/recovery and /:id; POST /:id/cancel | The native app writes the ownership proof and creation UUID to SecureStore before creating a hold. Recovery preserves the original expiry. |
 | POST /public/payments/create-intent | The native checkout footer opens Stripe PaymentSheet on staging with a test publishable key. An authenticated reservation read establishes payment status. |
-| GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. Explicit unlock submission is restricted to native development builds against the local HTTPS simulator API. Staging is read-only for the digital key. |
+| GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. Staging submission requires an eligible paid reservation and an explicitly supervised API pilot for the enrolled physical locker. Standard staging stays read-only. |
 
 The app keeps live receipts in SecureStore and retrieves their server state individually. It keeps demo reservations in AsyncStorage.
 
@@ -47,10 +47,13 @@ EXPO_PUBLIC_TEST_LOCKER_ID=518cf2f3-c0db-46b0-8138-f579f76aac3c
 EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_REPLACE_WITH_STAGING_TEST_KEY
 ```
 
-Use the existing Xcode development build. For this SDK version, the static-linkage Podfile must set `$StripeDisableSPM = true` at the top before installing pods. Keep the existing signing configuration and registered `lockerreserve` URL scheme.
+For a fresh checkout use Node 24, Xcode 27.2 and CocoaPods 1.17.0. Install the locked npm dependencies before generating iOS. The committed Stripe plugin sets `disableSPM: true` and the `lockerreserve` URL scheme is in app.json. Run prebuild on a fresh checkout to preserve local signing changes in an existing project. The iOS directory is generated. A clean pod resolution requires access to the CocoaPods CDN and React Native/Hermes artifacts. The repository pins the npm lockfile and does not track a native Podfile.lock, so transitive pod versions can change; retain the resolved lock with the release build record.
 
 ```sh
 cd services/mobile
+npm ci
+npx --no-install expo prebuild --platform ios --no-install
+grep -Fq '$StripeDisableSPM = true' ios/Podfile
 (cd ios && pod install --repo-update)
 open ios/LockerReserve.xcworkspace
 npx expo start --dev-client --clear
@@ -58,7 +61,7 @@ npx expo start --dev-client --clear
 
 Select the **LockerReserve** scheme and your connected iPhone in Xcode, then press **⌘R**. This build uses `lockerreserve://stripe-redirect` as its PaymentSheet return URL. Apple Pay and Google Pay are outside this checkout configuration.
 
-For an isolated simulator digital-key fixture, use a trusted HTTPS API at `https://localhost:3443`, set `EXPO_PUBLIC_TEST_LOCKER_ID` to the fixture locker UUID and omit the Stripe key. Use a native development build, an API with simulated hardware, and a server-verified fixture reservation. The staging app never submits customer unlock commands.
+For an isolated simulator digital-key fixture, use a trusted HTTPS API at `https://localhost:3443`, set `EXPO_PUBLIC_TEST_LOCKER_ID` to the fixture locker UUID and omit the Stripe key. Use a native development build, an API with simulated hardware, and a server-verified fixture reservation. On standard staging the server keeps customer unlocking disabled. See the [supervised bench procedure](../../docs/embedded/customer-unlock.md) for pilot acceptance.
 
 ## Verify
 
@@ -74,3 +77,6 @@ npm run export
 The browser suite starts its own loopback Expo server on port 8193, intercepts connected availability and blocks external requests. It exercises checkout, persistence, date selection, conflict filtering, API errors, and navigation guards. Export builds Metro bundles for iOS, Android and web into the ignored dist directory. A physical-device smoke test should cover safe areas, text scaling, VoiceOver/TalkBack, Wi-Fi interruption and restarting the app.
 
 The campus photo is extracted from the existing repository Figma prototype, and the map is an illustrative schematic. Confirm distribution rights for the photo before a public release. Native Stripe test-mode acceptance, isolated simulator unlock acceptance and store signing remain pending.
+
+
+In a development build, opening My Locker records first artwork load, owned receipt and completed access checks in milliseconds. Only phase names and durations are logged. Compare a cold deep link against navigation from a verified reservation card. Check the refresh label, anchored countdown and disabled control while a lookup is pending.

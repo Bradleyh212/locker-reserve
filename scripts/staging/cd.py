@@ -244,7 +244,12 @@ def deploy(sha, refs):
     print(f'Staging {sha}: api/web revision verified; db/redis/caddy healthy.')
 
 
+def require_closed_pilot():
+    require(not (STATE / 'customer-pilot.json').exists(), 'Close the supervised customer pilot first')
+
+
 def require_closed_window():
+    require_closed_pilot()
     require(not (STATE / 'ota-window.json').exists(), 'Close the supervised OTA window before deployment or rollback')
 
 

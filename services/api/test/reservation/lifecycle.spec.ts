@@ -13,6 +13,25 @@ async function cacheKeys() {
 }
 
 describe('availability and holds: HTTP + PostgreSQL + Redis', () => {
+  it('reads live overlap flags and the canonical name without exposing map coordinates', async () => {
+    const range = h.range();
+    const live = () => h.http().get('/public/lockers/availability').query(range).set('Accept', 'application/vnd.lockerreserve.availability.v2+json');
+    await h.db.locker.update({ where: { id: h.lockerId }, data: { displayName: 'L-001', latitude: 20, longitude: 30 } });
+    const before = await live().expect(200);
+    expect(before.body.version).toBe(2);
+    expect(before.headers['cache-control']).toBe('no-store');
+    expect(before.body.lockers[0]).toMatchObject({ id: h.lockerId, displayName: 'L-001', available: true });
+    expect(before.body.lockers[0]).not.toHaveProperty('latitude');
+    const hold = await h.hold(range).expect(201);
+    expect((await live().expect(200)).body.lockers[0]).toMatchObject({ available: false });
+    await h.db.reservation.update({ where: { id: hold.body.id }, data: { status: 'CONFIRMED' } });
+    h.advance(600001);
+    expect((await live().expect(200)).body.lockers[0]).toMatchObject({ available: false });
+    await h.db.reservation.update({ where: { id: hold.body.id }, data: { status: 'HOLD' } });
+    expect((await live().expect(200)).body.lockers[0]).toMatchObject({ available: true });
+    expect(await cacheKeys()).toHaveLength(0);
+  });
+
   it('caches availability in real Redis and invalidates it after a hold', async () => {
     const range = h.range();
     expect(
@@ -496,7 +515,9 @@ describe('existing admin unlock protocol with a simulated ESP32 (no hardware)', 
   it.each([false, true])(
     'enforces cooldown at its boundary (short bench mode=%s)',
     async (short) => {
-      if (short) process.env.DEVICE_BENCH_SHORT_COOLDOWN = '1';
+      const previousAdmin = process.env.ADMIN_UNLOCK_COOLDOWN_MS;
+      delete process.env.ADMIN_UNLOCK_COOLDOWN_MS;
+      process.env.DEVICE_BENCH_SHORT_COOLDOWN = short ? '1' : '0';
       try {
         const command = await h.unlock().expect(202);
         h.advance(5000);
@@ -509,11 +530,17 @@ describe('existing admin unlock protocol with a simulated ESP32 (no hardware)', 
           : stored.issuedAt.getTime() + 30000;
         h.advance(deadline - h.now - 1);
         await h.heartbeat();
-        await h.unlock().expect(409);
+        const denied = await h.unlock().expect(409);
+        expect(denied.body).toMatchObject({
+          code: 'COOLDOWN',
+          retryAt: new Date(deadline).toISOString(),
+        });
+        expect(await h.db.deviceCommand.count()).toBe(1);
         h.advance(1);
         await h.unlock().expect(202);
       } finally {
-        delete process.env.DEVICE_BENCH_SHORT_COOLDOWN;
+        process.env.DEVICE_BENCH_SHORT_COOLDOWN = '0';
+        if (previousAdmin !== undefined) process.env.ADMIN_UNLOCK_COOLDOWN_MS = previousAdmin;
       }
     },
   );

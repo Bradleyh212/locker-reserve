@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 import cd
 
@@ -57,6 +58,42 @@ def window(value, refs):
             marker.unlink()
         raise
     if value == 'false':
+        marker.unlink()
+
+
+def customer_pilot(enable, refs):
+    marker = cd.STATE / 'customer-pilot.json'
+    if enable:
+        cd.require_closed_window()
+        cd.verify_apps(refs)
+        cd.compose('exec', '-T', 'api', 'node', '-e',
+                   "const e=require('./scripts/runtime-config.cjs').configuration(process.env);"
+                   "process.exit(e.OTA_ENABLED==='false' && e.CUSTOMER_UNLOCK_PULSE_MS==='0' ? 0 : 1)")
+        cd.require(cd.sql("""SELECT ota_window_safe() AND NOT EXISTS
+            (SELECT FROM "OtaWindowRequest" WHERE status IN ('QUEUED','APPLYING'))""") == 't',
+                   'Resolve outstanding commands or OTA activity before supervised acceptance')
+        deadline = str(int(time.time() * 1000) + 600000)
+        cd.save(marker.name, {'api': refs['api'], 'until': deadline})
+        with tempfile.TemporaryDirectory(dir=cd.STATE) as temp:
+            overlay = Path(temp) / 'pilot.json'
+            overlay.write_text(json.dumps({'services': {'api': {'environment': {
+                'CUSTOMER_UNLOCK_PULSE_MS': '5000',
+                'CUSTOMER_PILOT_LOCKER_ID': '518cf2f3-c0db-46b0-8138-f579f76aac3c',
+                'CUSTOMER_PILOT_UNTIL_MS': deadline, 'OTA_ENABLED': 'false', 'OTA_WINDOW_CONTROL': 'false',
+            }}}}))
+            try:
+                cd.compose('-f', str(overlay), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never',
+                           '--force-recreate', '--wait', '--wait-timeout', '180', 'api')
+                cd.require(cd.info('api') == cd.iid(refs['api']), 'Pilot API image mismatch')
+                cd.compose('exec', '-T', 'api', 'node', '-e',
+                           "const e=require('./scripts/runtime-config.cjs').configuration(process.env);"
+                           "process.exit(e.CUSTOMER_UNLOCK_PULSE_MS==='5000' && e.CUSTOMER_PILOT_UNTIL_MS===process.argv[1] ? 0 : 1)", deadline)
+            except Exception:
+                customer_pilot(False, refs)
+                raise
+    else:
+        cd.require(marker.exists(), 'No supervised pilot recorded')
+        apply_api('false', refs['api'])
         marker.unlink()
 
 
@@ -175,7 +212,7 @@ def process_window(record):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=('process-window', 'open', 'close', 'realtime-apply', 'proxy-apply', 'proxy-recover', 'proxy-wss-apply', 'proxy-wss-recover',
+    parser.add_argument('operation', choices=('pilot-open', 'pilot-close', 'process-window', 'open', 'close', 'realtime-apply', 'proxy-apply', 'proxy-recover', 'proxy-wss-apply', 'proxy-wss-recover',
                                               'backup', 'restore-check'))
     parser.add_argument('bundle', nargs='?', type=Path)
     args = parser.parse_args()
@@ -195,7 +232,13 @@ def main():
             images = Path(temp)/'images.json'
             images.write_text(json.dumps({'services': {s: {'image': v} for s,v in record['refs'].items()}}))
             os.environ['STAGING_IMAGES_FILE'] = str(images)
-            if args.operation in ('open', 'close'):
+            if args.operation == 'process-window' and (cd.STATE / 'customer-pilot.json').exists():
+                return  # Timer resumes after verified pilot close. Old queued requests expire normally.
+            if args.operation != 'pilot-close':
+                cd.require_closed_pilot()
+            if args.operation.startswith('pilot-'):
+                customer_pilot(args.operation == 'pilot-open', record['refs'])
+            elif args.operation in ('open', 'close'):
                 if args.operation == 'open':
                     cd.verify_apps(record['refs'])
                 window('true' if args.operation == 'open' else 'false', record['refs'])

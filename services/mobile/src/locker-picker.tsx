@@ -1,6 +1,6 @@
 import { HoldRejected } from "./live-hold-contract";
 import { beginLiveCheckout, liveCheckoutTerms } from "./live-hold-storage";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { router } from "expo-router";
 import {
   ActivityIndicator,
@@ -23,18 +23,17 @@ import {
 import {
   available,
   catalog,
-  customerDiscoverable,
   dateLabel,
   demoRate,
   hour,
-  readAvailability,
+  availabilityState, availabilityColor, availabilityLabel,
   testLockerId,
   testLockerLocation,
   lockerDisplayCode,
   timeLabel,
   validSlot,
-  type Locker,
 } from "./model";
+import { visibleInDiscovery } from "./live-availability";
 import { useSession } from "./session";
 import { c } from "./ui";
 import { useSaved } from "./saved";
@@ -54,7 +53,7 @@ onHeightChange,
 }) {
   const {
     mode, slot, bookings, select, ready, confirm, changeSlot,
-    error: storageError, retry,
+    error: storageError, retry, liveAvailability,
   } = useSession();
 
   const saved = useSaved();
@@ -77,68 +76,24 @@ onHeightChange,
   }
 
   const [chosen, setChosen] = useState<string | null>(initialLockerId ?? null);
-  const [attempt, refresh] = useState(0);
-  const [result, setResult] = useState<{
-    key: string;
-    rows: Locker[];
-    error?: string;
-  }>();
-
   const demo = mode === "demo";
   const valid = useSlotValidity(slot);
   const showTimePicker =
     editingTime || (!valid && dismissedStart !== slot.start);
-  const key = [mode, slot.start, slot.hours, slot.immediate, attempt].join("-");
-
-  useEffect(() => {
-    if (mode !== "live" || !validSlot(slot)) return;
-
-    const ctrl = new AbortController();
-    let active = true;
-    const timer = setTimeout(() => ctrl.abort(), 10000);
-
-    readAvailability(
-      process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
-      slot,
-      ctrl.signal,
-    )
-      .then((rows) => {
-        if (active) setResult({ key, rows });
-      })
-      .catch((e: Error) => {
-        if (active) setResult({
-          key,
-          rows: [],
-          error: ctrl.signal.aborted
-            ? "Request timed out. Check your connection."
-            : e.message,
-        });
-      })
-      .finally(() => clearTimeout(timer));
-
-    return () => {
-      active = false;
-      clearTimeout(timer);
-      ctrl.abort();
-    };
-  }, [mode, slot, key]);
-
-  const rows = (demo
-    ? available(slot, bookings)
-    : result?.key === key ? result.rows : []
-  ).filter((l) =>
+  const { known, owned, refresh } = liveAvailability;
+  const lockers = (demo ? catalog : liveAvailability.rows).filter((locker) =>
     !demo && location === testLockerLocation
-      ? !!testLockerId && l.id === testLockerId
-      : l.location === location && (demo || customerDiscoverable(l))
+      ? locker.id === testLockerId
+      : locker.location === location && (demo || visibleInDiscovery(locker))
   );
-
-  const lockers = demo
-    ? catalog.filter((l) => l.location === location)
-    : rows;
-
-  const loading = demo ? !ready : result?.key !== key;
-  const error = demo ? storageError
-    : result?.key === key ? result.error : undefined;
+  const rows = demo ? available(slot, bookings).filter((locker) => locker.location === location)
+    : lockers.filter((locker) => availabilityState(locker.id, lockers, known, owned) === "available");
+  const ownedHere = !demo && !!owned && (
+    location === testLockerLocation ? owned.lockerId === testLockerId
+      : lockers.some((locker) => locker.id === owned.lockerId)
+  );
+  const loading = demo ? !ready : liveAvailability.loading;
+  const error = demo ? storageError : liveAvailability.error;
 
   const selected = valid && !loading && !error
     ? rows.find((l) => l.id === chosen)
@@ -158,11 +113,12 @@ onHeightChange,
       else {
         changeStep(false);
         setCheckoutError(error.message);
-        refresh((n) => n + 1);
+        refresh();
       }
     } finally {
       saving.current = false;
       setBusy(false);
+      refresh();
     }
   }
 
@@ -330,7 +286,11 @@ onHeightChange,
           </>
         )}
 
-        {!!checkoutError && (
+        {ownedHere && <Pressable accessibilityRole="button" style={styles.date}
+        onPress={() => router.push({ pathname: "/live-reservation", params: { id: owned.id } })}>
+        <Text style={{ color: availabilityColor.owned }}>Resume checkout</Text>
+      </Pressable>}
+      {!!checkoutError && (
           <Text accessibilityRole="alert" style={styles.caption}>
             {checkoutError}
           </Text>
@@ -364,6 +324,10 @@ onHeightChange,
         </Text>
       </Pressable>
 
+      {ownedHere && <Pressable accessibilityRole="button" style={styles.date}
+        onPress={() => router.push({ pathname: "/live-reservation", params: { id: owned.id } })}>
+        <Text style={{ color: availabilityColor.owned }}>Resume checkout</Text>
+      </Pressable>}
       {!!checkoutError && <Text accessibilityRole="alert" style={styles.caption}>{checkoutError}</Text>}
       {!valid ? (
         <Text style={styles.caption}>Choose a future reservation time.</Text>
@@ -371,7 +335,7 @@ onHeightChange,
         <View style={{ gap: 8 }}>
           <Text style={styles.caption}>{error}</Text>
           <Pressable onPress={() => demo
-            ? retry() : refresh((n) => n + 1)}>
+            ? retry() : refresh()}>
             <Text style={{ color: c.red }}>Retry</Text>
           </Pressable>
         </View>
@@ -394,17 +358,19 @@ onHeightChange,
             {lockers.map((locker) => {
               const free = rows.some((l) => l.id === locker.id);
               const active = selected?.id === locker.id;
-              const color = active ? c.red
-                : free ? "#16865D" : "#B5B5B5";
+              const state = demo ? (free ? "available" : "unavailable")
+                : availabilityState(locker.id, lockers, known, owned);
+              const resumable = state === "owned";
+              const color = demo ? (active ? c.red : free ? "#16865D" : "#B5B5B5") : availabilityColor[state];
 
               return (
                 <Pressable
                   key={locker.id}
                   accessibilityRole="button"
-                  accessibilityLabel={lockerDisplayCode(locker) + " at " + locker.location}
-                  accessibilityState={{ selected: active, disabled: !free }}
-                  disabled={!free}
-                  onPress={() => setChosen(locker.id)}
+                  accessibilityLabel={lockerDisplayCode(locker) + " at " + locker.location + (demo ? "" : ", " + availabilityLabel[state])}
+                  accessibilityState={{ selected: active, disabled: !free && !resumable }}
+                  disabled={!free && !resumable}
+                  onPress={() => resumable && owned ? router.push({ pathname: "/live-reservation", params: { id: owned.id } }) : setChosen(locker.id)}
                   style={[
                     styles.cell,
                     { borderColor: color },
@@ -422,9 +388,9 @@ onHeightChange,
             })}
           </View>
 
-          {!rows.length && (
+          {!rows.length && !ownedHere && (
             <Text style={styles.caption}>
-              No lockers available for this location and time.
+              {!demo && !liveAvailability.complete ? "No confirmed availability for this location and time." : "No lockers available for this location and time."}
             </Text>
           )}
 

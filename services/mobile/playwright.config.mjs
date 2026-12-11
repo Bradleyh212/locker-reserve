@@ -14,6 +14,9 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       EXPO_PUBLIC_API_BASE_URL: "https://locker-api.invalid",
+      EXPO_NO_DOTENV: "1",
+      EXPO_PUBLIC_TEST_LOCKER_ID: "",
+      EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY: "",
       EXPO_NO_TELEMETRY: "1",
       CI: "1",
     },

@@ -1,6 +1,7 @@
-import { physicalId } from "./live-hold-contract.ts";
+import { holdRemaining } from "./live-checkout-state.ts";
+import { physicalId, stagingCheckout, type Snapshot } from "./live-hold-contract.ts";
 
-export type Locker = { id: string; code: string; location: string };
+export type Locker = { id: string; code: string; location: string; displayName?: string | null; available?: boolean };
 export type Slot = {
   start: number;
   hours: number;
@@ -15,14 +16,35 @@ export const testLockerId =
 export const testLockerLocation =
   "Physical ESP32 bench test";
 
-export function customerDiscoverable(locker: Locker) {
-  return locker.id !== physicalId && locker.id !== testLockerId &&
+type DiscoveryConfig = { development: boolean; platform: string; base: string; lockerId: string };
+export function customerDiscoverable(locker: Locker, config?: DiscoveryConfig) {
+  if (locker.id === physicalId) {
+    return config?.lockerId === physicalId && config.development && stagingCheckout(config.base, config.platform);
+  }
+  return locker.id !== (config?.lockerId ?? testLockerId) &&
     !/^(?:TEST|VERIFY|VERIFICATION|STAGING|SIM|PAYMENT[- _]VERIFICATION)(?:[- _]|$)/i.test(locker.code.trim());
 }
 
-export function lockerDisplayCode(locker: Locker, physicalId = testLockerId) {
-  return physicalId && locker.id === physicalId ? "L-001" : locker.code;
+export function lockerDisplayCode(locker: Pick<Locker, "code" | "displayName">) {
+  return locker.displayName ?? locker.code;
 }
+export function ownedPendingHold(receipt: Snapshot, slot: Slot, observedAt: number, now: number) {
+  return receipt.status === "HOLD" && holdRemaining(receipt, observedAt, now) > 0 &&
+    Date.parse(receipt.startTime) < slot.start + slot.hours * hour &&
+    Date.parse(receipt.endTime) > slot.start;
+}
+export function availabilityState(id: string, rows: Locker[], known: boolean, owned?: Snapshot) {
+  if (!known) return "unknown";
+  if (owned?.lockerId === id) return "owned";
+  const flag = rows.find((locker) => locker.id === id)?.available;
+  return flag === true ? "available" : flag === false ? "unavailable" : "unknown";
+}
+export const availabilityColor = {
+  available: "#16865D", unavailable: "#8F001A", owned: "#946000", unknown: "#6B7280",
+};
+export const availabilityLabel = {
+  available: "Available", unavailable: "Unavailable", owned: "Your pending hold", unknown: "Availability unknown",
+};
 export const hour = 3_600_000;
 export const demoRate = 2;
 export const catalog: Locker[] = [
@@ -126,10 +148,14 @@ export async function readAvailability(
   slot: Slot,
   signal: AbortSignal,
   request = fetch,
-): Promise<Locker[]> {
-  const response = await request(availabilityUrl(base, slot), {
+
+): Promise<{ rows: Locker[]; complete: boolean }> {
+  const url = new URL(availabilityUrl(base, slot));
+
+  const response = await request(url.toString(), {
     method: "GET",
     credentials: "omit",
+    headers: { Accept: "application/vnd.lockerreserve.availability.v2+json" },
     signal,
   });
   if (!response.ok)
@@ -138,10 +164,17 @@ export async function readAvailability(
         ? "This network is outside the staging allowlist."
         : "Availability is temporarily unavailable.",
     );
-  const rows: unknown = await response.json();
-  if (!Array.isArray(rows) || !rows.every(isLocker))
+  const data = await response.json();
+  const legacy = Array.isArray(data);
+  const rows: unknown = legacy ? data : data?.version === 2 ? data.lockers : undefined;
+  if (!Array.isArray(rows) || !rows.every(isLocker) || rows.some((row) =>
+    (legacy ? row.available !== undefined : typeof row.available !== "boolean") ||
+    (row.displayName != null && typeof row.displayName !== "string")))
     throw Error("The availability response was unexpected.");
-  return rows.map(({ id, code, location }) => ({ id, code, location }));
+  return { complete: !legacy, rows: rows.map(({ id, code, location, displayName, available }) => ({
+    id, code, location, ...(displayName != null ? { displayName } : {}),
+    available: legacy || available,
+  })) };
 }
 export const dateLabel = (ms: number) =>
   new Date(ms).toLocaleDateString(undefined, {

@@ -31,7 +31,7 @@ export type Device = {
   outputFresh?: boolean;
   actuationEnabled: boolean;
   maxPulseMs: number;
-  locker: { code: string };
+  locker: { code: string; displayName?: string | null };
   unlock: {
     allowed: boolean;
     blockedReason: string | null;

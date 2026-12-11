@@ -106,6 +106,8 @@ export class CustomerAccessService {
           ...base,
           available: true,
           code: 'READY',
+          ...(target.pulse.pulseMs === HARD_MAX_PULSE_MS && process.env.OTA_ENABLED === 'false'
+            ? { unlockMode: 'PHYSICAL' } : {}),
           door: {
             state: d.doorState,
             observedAt: d.doorObservedAt,

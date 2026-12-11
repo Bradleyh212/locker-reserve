@@ -523,6 +523,11 @@ test("completes canonical booking and mocked checkout into the same recovered di
     name: "Unlock assigned locker",
     exact: true,
   });
+  state.now = Date.parse(saved.r.startTime) - 1000;
+  await page.getByRole("button", { name: "Check unlock status" }).click();
+  await expect(unlock).toBeDisabled();
+  state.now = Date.parse(saved.r.startTime) + 1000;
+  await page.getByRole("button", { name: "Check unlock status" }).click();
   await expect(unlock).toBeEnabled();
   expect(state.unlockPosts).toHaveLength(0);
   await unlock.click();

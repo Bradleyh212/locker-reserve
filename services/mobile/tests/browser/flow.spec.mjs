@@ -45,13 +45,14 @@ test("customer availability handles denied networks, retries, empty filters and 
     expect(new URL(route.request().url()).pathname).toBe(
       "/public/lockers/availability",
     );
+    expect(route.request().headers().accept).toBe("application/vnd.lockerreserve.availability.v2+json");
     return route.fulfill(
       ++calls === 1
         ? { status: 403 }
-        : { json: [
-          { id: "fixture", code: "L-42", location: "Fixture hall" },
-          { id: "internal", code: "STAGING-VERIFY-42", location: "Fixture hall" },
-        ] },
+        : { json: { version: 2, lockers: [
+          { id: "fixture", code: "L-42", location: "Fixture hall", available: true },
+          { id: "internal", code: "STAGING-VERIFY-42", location: "Fixture hall", available: true },
+        ] } },
     );
   });
   await page.goto("/settings");
@@ -68,6 +69,14 @@ test("customer availability handles denied networks, retries, empty filters and 
   await page.getByRole("button", { name: "L-42 at Fixture hall" }).click();
   await expect(page.getByText("Selected locker")).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+});
+test("an empty legacy response leaves live availability unknown", async ({ page }) => {
+  await page.route("https://locker-api.invalid/**", route => route.fulfill({ json: [] }));
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Connected API" }).click();
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await expect(page.getByText("Availability unknown", { exact: true })).toBeVisible();
+  await expect(page.getByText("0 AVAILABLE", { exact: true })).toHaveCount(0);
 });
 test("checkout deep link requires a selection on a narrow phone", async ({
   page,
@@ -97,8 +106,9 @@ test("map selection, drawer and saved lockers work without an account", async ({
     page.getByRole("heading", { name: "Morisset Library" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Choose a locker" }).click();
-  await expect(page.getByText("1 AVAILABLE")).toBeVisible();
+  await expect(page.getByText("1 locker available", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "M-203 at Morisset Library" }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Save locker", exact: true }).click();
   await page.getByRole("button", { name: "Open navigation drawer" }).click();
   await page
@@ -111,9 +121,9 @@ test("map selection, drawer and saved lockers work without an account", async ({
     page.getByRole("heading", { name: "Saved lockers" }),
   ).toBeVisible();
   await expect(page.getByText("M-203", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Remove from saved lockers" }).click();
+  await page.getByRole("button", { name: "Remove M-203 from saved lockers" }).click();
   await expect(
-    page.getByText("Save a locker from its details to find it here."),
+    page.getByText("No saved lockers yet"),
   ).toBeVisible();
   expect(
     writes.filter(
@@ -209,9 +219,18 @@ test("overlay drawer tracks the drag while the panned map stays still", async ({
   await expect(backdrop).toHaveCSS("opacity", "1");
   await expect(backdrop).toHaveCSS("backdrop-filter", "blur(16px)");
   const settings = await sidebar
-    .getByRole("button", { name: "Settings" })
+    .getByRole("button", { name: "Settings", exact: true })
     .boundingBox();
-  expect(settings.y + settings.height).toBeGreaterThan(height - 30);
+  const account = await sidebar
+    .getByRole("button", { name: "Account", exact: true })
+    .boundingBox();
+  const signOut = await sidebar
+    .getByRole("button", { name: "Sign out", exact: true })
+    .boundingBox();
+  expect(settings.y + settings.height).toBeCloseTo(account.y, 0);
+  expect(account.y + account.height).toBeCloseTo(signOut.y, 0);
+  expect(signOut.y + signOut.height).toBeGreaterThan(height - 30);
+  expect(signOut.y + signOut.height).toBeLessThanOrEqual(height);
   await expect(
     page.getByRole("button", { name: "Close navigation drawer" }),
   ).toHaveCount(0);
@@ -267,12 +286,16 @@ test("sidebar dismissal preserves List mode and guest account access", async ({
   await expect(sidebar).toHaveCount(0);
   await expect(list).toHaveAttribute("aria-pressed", "true");
   await open.click();
-  await page.getByRole("button", { name: "Change university" }).click();
-  await page
+  await sidebar.getByRole("button", { name: "Change university" }).click();
+  await sidebar
     .getByRole("button", { name: "University of Ottawa", exact: true })
     .click();
-  await page.getByRole("button", { name: "Account", exact: true }).click();
-  await expect(page.getByText("You’re browsing as a guest.")).toBeVisible();
+  await expect(sidebar).toHaveCount(0);
+  await expect(list).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/\/discover$/);
+  await open.click();
+  await sidebar.getByRole("button", { name: "Account", exact: true }).click();
+  await expect(sidebar.getByText("You’re browsing as a guest.")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sidebar).toHaveCount(0);
   await expect(list).toHaveAttribute("aria-pressed", "true");
