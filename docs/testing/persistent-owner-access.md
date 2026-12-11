@@ -38,19 +38,32 @@ The five-second output pulse is separate from the five-second retry cooldown. Th
 - [ ] Confirm pulse cutoff, server cooldown boundary, closed-door/fresh-output restrictions, outage and stale telemetry behavior, and disconnected WSS fallback. Verify the five-second server cooldown on the bench with the 12 V supply disconnected. For separately approved powered acceptance, record the installed coil and driver ratings, check cutoff and current, and supervise the physical trial.
 - [ ] Confirm emergency disable, session revocation, outage recovery, and OTA pause block new operations. Confirm administrator activation and the supervised temporary diagnostics path under their own authorization.
 
-## Automated verification
+## Mac verification at `7c24b6e`
 
-Run `sh scripts/test-pr38-mac.sh` from this branch with Docker Desktop, Xcode and CocoaPods available. It uses disposable databases and fixture values, records each stage in `.local-dev/pr38-mac.*/summary.txt`, and continues through independent failures. Use `--use-installed` to reuse npm packages and Chromium in an existing checkout. The Xcode step builds a copy of the mobile project with signing disabled and checks the embedded JavaScript. Signed iPhone installation is a separate acceptance step. This session recorded 21 passed stages, 11 blocked attempts and 11 prerequisite skips. Focused local checks also ran against the final mobile and API edits.
+The operator recorded 35 passed checks and eight failed checks in `.local-dev/pr38-mac.abtlRa`. The summary has one additional successful disposable database cleanup row. All eight failure logs were reviewed before changes.
 
-| Area | Local candidate result |
+| Failed stage | Failure and correction |
 | --- | --- |
-| API | Prisma generation, TypeScript and Nest build passed. Application unit tests passed 81/81. Tooling passed 15, with the database-backed fixture skipped. Three HTTP/WSS tests could not bind loopback listeners. |
-| Mobile | ESLint, TypeScript and 42/42 unit tests passed. The Playwright runner could not start its local Expo server on port 8193 in this session. |
-| Web | TypeScript and ESLint passed. The production build could not fetch Geist fonts, so the dependent browser suite did not run. |
-| Firmware and staging tooling | Firmware host checks passed. Runtime configuration passed 10/10, OTA window checks 4/4 and CD controller checks 11/11. The current candidate makes no firmware changes since the previous compile check. |
-| Database and remote routes | The Docker socket was inaccessible here. The Mac script includes 20-migration fresh and upgrade checks, reservation integration, TLS route isolation, container recreation and owner enrollment, durable rotation and revocation checks. Actual remote Wi-Fi and cellular acceptance remains pending. |
-| Dependency audit | All six full and production-only audit requests failed to reach the npm registry. No updated counts were obtained. |
-| iOS Release | Expo prebuild and the final Hermes JavaScript export passed. CocoaPods could not resolve `cdn.cocoapods.org`. Native Release, signing and iPhone acceptance remain pending. |
+| `staging` | Fresh and incremental migrations, route isolation and the original proxy rollback rehearsal passed. The next Caddy validation launched a second Compose container with the running Caddy service's static proxy IP. Docker rejected the collision before the mobile TLS and owner-session fixture ran. Validation now streams the candidate to a validation process in the existing container before recreating the disposable service. |
+| `reservation` | 117/123 passed. The red cases were owner delivery after policy, session, OTA and queued OTA changes, healthy owner delivery, and the exact five-second retry boundary. All six stopped at their first expected 202 because the first timestamped heartbeat used the same clock value as the harness's legacy reset heartbeat. The server correctly ignored it and the physical gate returned 409 without explicit fresh samples. The tests advance the fixture clock and assert that the device accepted the observation before exercising command behavior. |
+| `mobile-browser` | 12/13 passed. The active-slider case held position through a countdown tick and all gesture assertions passed. React reported an invalid SVG `transform-origin` DOM attribute and Metro issued two `/symbolicate` POSTs. The test counted every POST as an unlock, producing a false failure alongside a real web rendering warning. The timer ring uses a portable SVG transform, and the test independently checks for the warning and counts only unlock POSTs. |
+| Five npm audit stages | See the [actual Mac audit results, compatible fixes and remaining exposure](../security/persistent-owner-access.md#dependency-review). The script retains npm's nonzero audit status. |
+
+## Selective re-verification
+
+Run the affected checks first, then do one resumed pass from the branch worktree. The first command reinstalls only changed package graphs and runs the functional regressions. The second command reuses the now-matching installed packages and includes the five audit reruns and remaining affected checks.
+
+```sh
+sh scripts/test-pr38-mac.sh --resume .local-dev/pr38-mac.abtlRa --baseline 7c24b6e \
+  --only staging,reservation,mobile-browser,web-lint
+sh scripts/test-pr38-mac.sh --use-installed --resume .local-dev/pr38-mac.abtlRa --baseline 7c24b6e
+```
+
+`--resume` uses the supplied commit as the baseline and compares checked-out inputs. Each previous failure is eligible for a new run and prior passes with unchanged inputs are marked `CARRIED`. `--only` selects explicit checks and their prerequisites. Each invocation runs stages sequentially and writes `plan.txt`, the new logs and `summary.txt`. The staging check can reuse the existing build from the same verified run when its image inputs and the cached image identities match. The carried iOS results cover native project generation, CocoaPods and native Release compilation with the unchanged native configuration. The new JavaScript bundle is exported independently.
+
+The resumed summary recorded 11 newly passed stages, 24 carried stages, 7 environment-blocked attempts and 2 prerequisite skips. In the isolated assistant checkout, both changed lockfiles passed cached `npm ci --offline --ignore-scripts`. API build, TypeScript and 81/81 API unit tests passed. Mobile TypeScript, lint, 42/42 unit tests and iOS bundle export passed. Web lint passed with its existing navigation warning. Docker socket access blocked the staging and reservation reruns. The sandbox blocked the mobile browser listener, and the registry was unreachable for npm audits. The three on-Mac functional failures have identified corrections and await runs outside those restrictions.
+
+Hosted PR CI covers clean API, browser, mobile, firmware and Docker staging checks with no deployment. Before release, obtain fresh full and production-only audits and retest the actual mobile HTTPS route and owner revocation on Wi-Fi and cellular. The operator's successful unsigned native Release compile does not establish signed iPhone or physical acceptance. Keep the [physical acceptance checklist](#physical-acceptance-checklist) for the approved trial.
 
 ## PR summary
 

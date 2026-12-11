@@ -458,8 +458,7 @@ const ReservationCountdown = memo(function ReservationCountdown({ ringSize, star
               fill="none"
               strokeDasharray={[circumference, circumference]}
               strokeDashoffset={circumference * (1 - progress)}
-              rotation={-90}
-              origin="100, 100"
+              transform="rotate(-90 100 100)"
             />
           )}
         </Svg>

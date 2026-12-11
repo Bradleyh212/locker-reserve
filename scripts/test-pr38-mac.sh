@@ -3,17 +3,46 @@
 set -u
 umask 077
 use_installed=0
-case "${1:-}" in
-  '') ;;
-  --use-installed) use_installed=1; shift ;;
-  *) printf '%s\n' 'Usage: sh scripts/test-pr38-mac.sh [--use-installed]' >&2; exit 2 ;;
-esac
-[ "$#" -eq 0 ] || exit 2
+resume=
+baseline=
+only=
+usage() {
+  printf '%s\n' 'Usage: sh scripts/test-pr38-mac.sh [--use-installed] [--only check[,check...]] [--resume log-dir --baseline commit]' >&2
+  exit 2
+}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --use-installed) use_installed=1 ;;
+    --only) [ "$#" -ge 2 ] || usage; only=$2; shift ;;
+    --resume) [ "$#" -ge 2 ] || usage; resume=$2; shift ;;
+    --baseline) [ "$#" -ge 2 ] || usage; baseline=$2; shift ;;
+    *) usage ;;
+  esac
+  shift
+done
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)" || exit 1
 
 mkdir -p .local-dev || exit 1
 logs=$(mktemp -d "$PWD/.local-dev/pr38-mac.XXXXXX") || exit 1
 summary="$logs/summary.txt"
+plan="$logs/plan.txt"
+set --
+[ -z "$resume" ] || set -- "$@" --resume "$resume"
+[ -z "$baseline" ] || set -- "$@" --baseline "$baseline"
+[ -z "$only" ] || set -- "$@" --only "$only"
+python3 scripts/verification-plan.py "$@" > "$plan" || exit 2
+if [ -z "$(git status --porcelain)" ]; then git rev-parse HEAD > "$logs/tested-commit.txt"; fi
+planned() { grep -qxF "$1 RUN" "$plan"; }
+
+carry_or_omit() {
+  if grep -qxF "$1 CARRIED" "$plan"; then
+    record CARRIED "$1" "unchanged inputs ($resume/summary.txt)"
+    last_status=0
+  else
+    record NOT-RUN "$1" 'outside selected checks'
+    last_status=1
+  fi
+}
 failed=0
 db_project=
 printf 'Verification logs: %s\n' "$logs"
@@ -25,6 +54,7 @@ record() {
 run() {
   suite=$1
   shift
+  if ! planned "$suite"; then carry_or_omit "$suite"; return 0; fi
   printf 'Running %s\n' "$suite"
   "$@" > "$logs/$suite.log" 2>&1
   last_status=$?
@@ -37,6 +67,7 @@ run() {
 }
 
 skip() {
+  if ! planned "$1"; then carry_or_omit "$1"; return 0; fi
   printf '%s\n' "$2" > "$logs/$1.log"
   record SKIPPED "$1" "$2"
   failed=1
@@ -51,9 +82,20 @@ package() (
 
 install_package() {
   if [ "$use_installed" -eq 1 ]; then
-    test -d "services/$1/node_modules"
+    package "$1" node -e '
+      const expected = require("./package-lock.json").packages;
+      const actual = require("./node_modules/.package-lock.json").packages;
+      for (const [path, pkg] of Object.entries(actual)) {
+        if (pkg.version !== expected[path]?.version || pkg.integrity !== expected[path]?.integrity)
+          throw Error("Installed packages differ from the lockfile. Rerun without --use-installed.");
+      }
+      for (const [path, pkg] of Object.entries(expected)) {
+        if (path && !pkg.optional && !pkg.devOptional && !actual[path])
+          throw Error("Required package missing. Rerun without --use-installed.");
+      }
+    '
   else
-    package "$1" npm ci
+    package "$1" npm ci --no-audit --no-fund
   fi
 }
 
@@ -64,6 +106,29 @@ install_chromium() {
     package "$1" npx --no-install playwright install chromium
   fi
 }
+
+staging_verification() (
+  previous=$(awk '$1 == "staging-image" { print $2 }' "$plan")
+  ids=
+  if [ "$previous" != "-" ]; then
+    for service in api web migrate; do
+      id=$(docker image inspect --format '{{.Id}}' "locker-staging-$service:$previous" 2>/dev/null) || break
+      expected=$(awk -v label="staging-$service-id" '$1 == label { $1=""; print }' "$plan")
+      case " $expected " in
+        *" $id "*) ids="$ids $service:$id" ;;
+        *) break ;;
+      esac
+    done
+  fi
+  case "$ids" in
+    *' migrate:sha256:'*)
+      printf 'Reuse staging images %s\n' "$previous"
+      for pair in $ids; do printf 'Staging image %s %s\n' "${pair%%:*}" "${pair#*:}"; done
+      python3 scripts/staging/test-local.py --release-id "$previous"
+      ;;
+    *) python3 scripts/staging/test-local.py --build --release-id "pr38-mac-$$" ;;
+  esac
+)
 
 local_docker() (
   set -e
@@ -196,13 +261,15 @@ fi
 # project. Both publish PostgreSQL and Redis on the same loopback ports.
 api_db=1
 if [ "$docker_status" -eq 0 ]; then
-  run staging python3 scripts/staging/test-local.py --build --release-id "pr38-mac-$$"
+  run staging staging_verification
   if [ "$api_install" -eq 0 ]; then
     run reservation sh scripts/test-reservation-e2e.sh --ci
   else
     skip reservation 'API install failed'
   fi
-  if db_id=$(node -p 'require("node:crypto").randomUUID()'); then
+  if ! planned api-db-start; then
+    carry_or_omit api-db-start
+  elif db_id=$(node -p 'require("node:crypto").randomUUID()'); then
     db_project="locker-pr38-api-$db_id"
     run api-db-start start_api_db
     api_db=$last_status
@@ -244,6 +311,8 @@ fi
 if [ -n "$db_project" ]; then
   run api-db-cleanup compose down --volumes
   db_project=
+else
+  skip api-db-cleanup 'No disposable database project started'
 fi
 
 run mobile-install install_package mobile

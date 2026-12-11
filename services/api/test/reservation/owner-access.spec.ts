@@ -52,6 +52,12 @@ const enable = () =>
     },
   });
 
+async function publishFirstOwnerObservation() {
+  // reset() already published a legacy heartbeat at h.now.
+  h.advance(1);
+  await h.heartbeat('CLOSED', 'INACTIVE', h.now).expect({ accepted: true });
+}
+
 async function hold(session?: string, token = proof()) {
   return {
     response: await h
@@ -180,7 +186,7 @@ it.each(['policy', 'session', 'ota', 'otaQueued', 'healthy'] as const)(
       await unlock().expect(403);
       await h.pay(id).expect(201);
       await h.webhook(h.event(id)).expect(201);
-      await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+      await publishFirstOwnerObservation();
       const command = (await unlock().expect(202)).body;
       expect((await unlock().expect(202)).body.commandId).toBe(
         command.commandId,
@@ -264,13 +270,13 @@ it('enforces the owner retry boundary exactly five seconds after the recorded co
         .post(base + '/unlock-requests')
         .set('Authorization', auth)
         .set('Idempotency-Key', key);
-    await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+    await publishFirstOwnerObservation();
     const firstKey = randomUUID();
     const first = (await unlock(firstKey).expect(202)).body;
     await h.next().expect(200);
     // Deliver late enough to distinguish issue time from the result timestamp.
     h.advance(7500);
-    await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+    await h.heartbeat('CLOSED', 'INACTIVE', h.now).expect({ accepted: true });
     await h.result(first.commandId).expect(200);
     const retryAt = new Date(h.now + 5000).toISOString();
 
@@ -293,10 +299,10 @@ it('enforces the owner retry boundary exactly five seconds after the recorded co
       available: true,
       code: 'READY',
     });
-    await h.heartbeat('OPEN', 'INACTIVE', h.now);
+    await h.heartbeat('OPEN', 'INACTIVE', h.now).expect({ accepted: true });
     await unlock().expect(409);
     h.advance(1);
-    await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+    await h.heartbeat('CLOSED', 'INACTIVE', h.now).expect({ accepted: true });
     const second = (await unlock().expect(202)).body;
     expect(second.commandId).not.toBe(first.commandId);
     expect(await h.db.deviceCommand.count()).toBe(2);

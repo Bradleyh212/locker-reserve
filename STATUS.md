@@ -10,6 +10,8 @@ Branch `feature/persistent-owner-access` continues from `e6c4c01`. The owner pol
 
 The five-second customer retry is the default for five-second pulses. The server measures it from the authenticated completion record and still enforces all command, authorization and physical safety checks. My Locker rechecks at the server retry boundary and briefly while new telemetry arrives.
 
-Local API tests passed 81/81, mobile unit tests passed 42/42, and firmware host checks, Expo prebuild and iOS bundle export passed. The consolidated Mac script covers the remaining Docker integration, browsers, audits and unsigned Xcode Release verification. Signed installation, remote Wi-Fi and cellular, and physical timing are pending. The release and activation steps require separate authorization.
+The operator's `7c24b6e` Mac run passed 35 checks plus database teardown. The outstanding functional cases were six reservation fixture failures, the Caddy validation collision and one Playwright assertion involving Metro diagnostics. Corrections are in place. Compatible API and web tooling patches are locked. The Prisma production and mobile advisory chains still require a release risk decision and verified audit reruns.
+
+The reconciliation passed 81 API unit tests, 42 mobile unit tests, API build, mobile lint and typecheck, mobile iOS JavaScript export and web lint. Docker, loopback and npm registry constraints prevented the outstanding functional and audit reruns in this session. The resume run carries the Mac's native prebuild, CocoaPods and unsigned iOS Release checks. Hosted clean builds, the Mac functional reruns, signed physical installation and Wi-Fi/cellular acceptance remain pending.
 
 [Testing and physical acceptance](docs/testing/persistent-owner-access.md) · [One-time enrollment, deployment and revocation](docs/security/persistent-owner-access.md) · [Standalone iPhone build](services/mobile/README.md#standalone-iphone-release-build)

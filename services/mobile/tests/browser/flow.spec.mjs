@@ -325,9 +325,15 @@ test("returning from drawer settings restores the explorer and its selection", a
 });
 
 test("an active slide keeps its position through a countdown tick and a partial release sends nothing", async ({ page }) => {
-  const posts = [];
+  const unlockPosts = [];
+  const svgWarnings = [];
   page.on("request", request => {
-    if (request.method() === "POST") posts.push(request.url());
+    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/unlock-requests"))
+      unlockPosts.push(request.url());
+  });
+  page.on("console", message => {
+    if (message.text().includes("Invalid DOM property") && message.text().includes("transform-origin"))
+      svgWarnings.push(message.text());
   });
   await page.addInitScript(() => localStorage.setItem("lockerreserve.demo.bookings.v1", JSON.stringify([{
     id: "preview-slider", start: Date.now() - 30000, hours: 1,
@@ -351,6 +357,7 @@ test("an active slide keeps its position through a countdown tick and a partial 
   expect((await thumb.boundingBox()).x - origin.x).toBeGreaterThan(travel / 3);
   await page.mouse.up();
   await expect(page.getByText("Demo unlock simulated successfully.")).toHaveCount(0);
+  expect(unlockPosts).toEqual([]);
   await expect.poll(async () => Math.round((await thumb.boundingBox()).x - origin.x)).toBe(0);
 
   await page.mouse.move(x, y);
@@ -358,5 +365,6 @@ test("an active slide keeps its position through a countdown tick and a partial 
   await page.mouse.move(x + travel, y, { steps: 12 });
   await page.mouse.up();
   await expect(page.getByText("Demo unlock simulated successfully.")).toBeVisible();
-  expect(posts).toEqual([]);
+  expect(unlockPosts).toEqual([]);
+  expect(svgWarnings).toEqual([]);
 });

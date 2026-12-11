@@ -113,7 +113,9 @@ PROXY_IP=172.30.91.2
         # The maintenance rehearsal compares its legacy files byte for byte.
         # Bind the separate mobile candidate after the legacy rollback test.
         legacy.write_text(reviewed + '\n' + mobile_routes)
-        compose('run','--rm','--no-deps','caddy','caddy','validate','--config','/etc/caddy/Caddyfile','--adapter','caddyfile')
+        # Compose run tries to claim the same static proxy IP as the running service.
+        compose('exec','-T','caddy','caddy','validate','--config','-','--adapter','caddyfile',
+                input=legacy.read_text(),text=True)
         compose('up','-d','--no-deps','--force-recreate','--wait','caddy')
         for method,path,expected in [
             ('GET','/public/lockers/discovery',200),
