@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createUnlockGesture } from "../src/unlock-gesture.ts";
-import { retryDelay } from "../src/live-access-contract.ts";
+import { nextAccessPoll, retryDelay } from "../src/live-access-contract.ts";
 import { holdRequest, mobileBase, physicalId } from "../src/live-hold-contract.ts";
 
 test("holds travel across ordinary renders, consumes a full slide once and rejects a partial", () => {
@@ -42,11 +42,22 @@ test("a trusted mobile host keeps the owner session separate from booking proof 
     seen.push({ url, method: init.method, headers: init.headers });
     return new Response(null, { status: 404 });
   };
-  await assert.rejects(holdRequest(mobileBase, draft, "create", undefined, request, undefined, login));
-  await holdRequest(mobileBase, draft, "recover", undefined, request, undefined, login);
-  await assert.rejects(holdRequest("https://example.invalid", draft, "create", undefined, request, undefined, login));
+  await assert.rejects(holdRequest(mobileBase, draft, "create", undefined, request, "expired-diagnostic-invite", login));
+  await holdRequest(mobileBase, draft, "recover", undefined, request, "expired-diagnostic-invite", login);
+  await assert.rejects(holdRequest("https://example.invalid", draft, "create", undefined, request, "expired-diagnostic-invite", login));
   assert.deepEqual(seen.map(x => x.method), ["POST", "GET"]);
   assert.equal(seen[0].headers.Authorization, `LockerOwner ${login}.${draft.token}`);
   assert.equal(seen[1].headers.Authorization, "Bearer " + draft.token);
   assert.ok(seen.every(x => !x.url.includes(login)));
+});
+
+test("refreshes at the server retry boundary and briefly after a result awaiting telemetry", () => {
+  const completedAt = "2026-12-11T15:00:00.000Z";
+  const command = { status: "OUTPUT_PULSE_COMPLETED", completedAt };
+  const access = { code: "LOCKER_UNAVAILABLE", serverNow: "2026-12-11T15:00:04.000Z" };
+  assert.equal(nextAccessPoll(access, command, 1000, 1000), 900);
+  assert.equal(nextAccessPoll(access, command, 1000, 7000), undefined);
+  assert.equal(nextAccessPoll({ ...access, code: "READY" }, command, 1000, 1000), undefined);
+  assert.equal(nextAccessPoll({ ...access, code: "COOLDOWN", retryAt: "2026-12-11T15:00:05.000Z" },
+    command, 1000, 1100), 900);
 });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { useFocusEffect } from "expo-router";
-import { canUnlock, parseCommand, parseReadiness, requestOnce, mayReplaceKey, retryDelay, type Command, type Readiness } from "./live-access-contract";
+import { canUnlock, parseCommand, parseReadiness, requestOnce, mayReplaceKey, nextAccessPoll, type Command, type Readiness } from "./live-access-contract";
 import { exclusive, loadDraft, loadArchivedDraft, loadUnlockKey, liveCheckoutConfigured, requestOwned, saveUnlockKey } from "./live-hold-storage";
 import { parseSnapshot, uuid, type Draft } from "./live-hold-contract";
 import { presentationFor, readCurrentThenArchived, readKeyParts, rememberPresentation } from "./key-presentation";
@@ -125,15 +125,11 @@ export function useLiveDigitalKey(id: string | undefined) {
   useEffect(() => {
     const access = state?.access;
     const command = state?.command ?? access?.commands[0];
-    if (access?.retryAt && state) {
-      const delay = retryDelay(access, state.accessReceivedAt, performance.now());
-      const timer = setTimeout(() => void refresh(), Math.max(100, delay));
-      return () => clearTimeout(timer);
-    }
-    if (command && ["PENDING", "DELIVERY_ATTEMPTED"].includes(command.status)) {
-      const timer = setTimeout(() => void refresh(), 900);
-      return () => clearTimeout(timer);
-    }
+    if (!state) return;
+    const delay = nextAccessPoll(access, command, state.accessReceivedAt, performance.now());
+    if (delay === undefined) return;
+    const timer = setTimeout(() => void refresh(), delay);
+    return () => clearTimeout(timer);
   }, [state, refresh]);
 
   async function unlock(gestureAt = performance.now()) {

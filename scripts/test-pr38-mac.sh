@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run independent PR #38 checks even when an earlier suite fails.
+# Run independent release checks even when an earlier suite fails.
 set -u
 umask 077
 use_installed=0
@@ -114,7 +114,7 @@ finish() {
     run api-db-cleanup compose down --volumes
     db_project=
   fi
-  printf '\nPR #38 verification summary\n'
+  printf '\nLockerReserve release verification summary\n'
   cat "$summary"
   printf '\nLogs: %s\n' "$logs"
 }
@@ -122,7 +122,51 @@ trap 'finish; exit "$failed"' EXIT
 trap 'failed=1; exit 130' INT
 trap 'failed=1; exit 143' TERM
 
+mobile_fixture() (
+  export EXPO_NO_DOTENV=1 CI=1 EXPO_NO_TELEMETRY=1
+  export EXPO_PUBLIC_API_BASE_URL=https://mobile.lockerreserve.com
+  export EXPO_PUBLIC_TEST_LOCKER_ID=518cf2f3-c0db-46b0-8138-f579f76aac3c
+  export EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_ci_fixture
+  "$@"
+)
+
+ios_project="$logs/mobile-ios"
+ios_prepare() (
+  set -e
+  command -v xcodebuild >/dev/null
+  mkdir "$ios_project"
+  for path in app assets modules src app.json package.json package-lock.json tsconfig.json; do
+    cp -R "services/mobile/$path" "$ios_project/"
+  done
+  cp -cR services/mobile/node_modules "$ios_project/node_modules"
+  cd "$ios_project"
+  mobile_fixture npx --no-install expo prebuild --platform ios --no-install
+)
+
+ios_pods() (
+  cd "$ios_project/ios" || exit 1
+  mobile_fixture pod install --repo-update
+)
+
+ios_release() (
+  set -e
+  cd "$ios_project" || exit 1
+  mobile_fixture xcodebuild -workspace ios/LockerReserve.xcworkspace -scheme LockerReserve \
+    -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$ios_project/build" \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+  test -s "$ios_project/build/Build/Products/Release-iphoneos/LockerReserve.app/main.jsbundle"
+)
+
+for surface in api mobile web; do
+  run "$surface-audit" package "$surface" npm audit --json --fetch-retries=0 --fetch-timeout=12000
+  run "$surface-audit-production" package "$surface" npm audit --omit=dev --json --fetch-retries=0 --fetch-timeout=12000
+done
+
 run supervisor python3 scripts/test-dev-supervisor.py
+run staging-runtime-config node --test scripts/staging/runtime-config.test.cjs
+run staging-window python3 scripts/staging/test-window.py
+run staging-cd python3 scripts/staging/test-cd.py
+run firmware-host sh firmware/scripts/run-host.sh
 run docker-local local_docker
 docker_status=$last_status
 
@@ -137,11 +181,13 @@ else
 fi
 if [ "$api_client" -eq 0 ]; then
   run api-typecheck package api npx --no-install tsc --noEmit
+  run api-build package api npm run build
   run api-unit api_fixture package api env RUN_DEVICE_DB_TESTS=0 RUN_REALTIME_BENCH=0 npm test -- --ci --runInBand \
     --testPathIgnorePatterns='\.integration\.spec\.ts$' 'realtime-benchmark\.spec\.ts$' 'device-socket\.spec\.ts$' 'proxy-http\.spec\.ts$'
   run api-network-unit package api npx --no-install jest --ci --runInBand --runTestsByPath src/devices/device-socket.spec.ts src/proxy-http.spec.ts
 else
   skip api-typecheck 'Prisma client prerequisite failed'
+  skip api-build 'Prisma client prerequisite failed'
   skip api-unit 'Prisma client prerequisite failed'
   skip api-network-unit 'Prisma client prerequisite failed'
 fi
@@ -201,10 +247,12 @@ if [ -n "$db_project" ]; then
 fi
 
 run mobile-install install_package mobile
-if [ "$last_status" -eq 0 ]; then
+mobile_installed=$last_status
+if [ "$mobile_installed" -eq 0 ]; then
   run mobile-typecheck package mobile npm run typecheck
   run mobile-lint package mobile npm run lint
   run mobile-unit package mobile npm test
+  run mobile-ios-bundle mobile_fixture package mobile npx --no-install expo export --platform ios --output-dir "$logs/ios-bundle"
   run mobile-chromium install_chromium mobile
   if [ "$last_status" -eq 0 ]; then
     run mobile-browser package mobile npm run test:e2e
@@ -212,13 +260,15 @@ if [ "$last_status" -eq 0 ]; then
     skip mobile-browser 'Mobile Chromium install failed'
   fi
 else
-  for suite in mobile-typecheck mobile-lint mobile-unit mobile-chromium mobile-browser; do
+  for suite in mobile-typecheck mobile-lint mobile-unit mobile-ios-bundle mobile-chromium mobile-browser; do
     skip "$suite" 'Mobile install failed'
   done
 fi
 
 run web-install install_package web
 if [ "$last_status" -eq 0 ]; then
+  run web-lint package web npm run lint
+  run web-typecheck package web npx --no-install tsc --noEmit
   run web-chromium install_chromium web
   web_chromium=$last_status
   run web-build package web env NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:3001 \
@@ -234,7 +284,26 @@ if [ "$last_status" -eq 0 ]; then
     run web-browser package web env PW_CHANNEL= npm run test:web
   fi
 else
-  for suite in web-chromium web-build web-browser; do
+  for suite in web-lint web-typecheck web-chromium web-build web-browser; do
     skip "$suite" 'Web install failed'
   done
+fi
+
+if [ "$mobile_installed" -ne 0 ]; then
+  for suite in ios-prebuild ios-pods ios-release; do skip "$suite" 'Mobile install failed'; done
+elif [ "$(uname -s)" != Darwin ]; then
+  for suite in ios-prebuild ios-pods ios-release; do skip "$suite" 'Xcode requires macOS'; done
+else
+  run ios-prebuild ios_prepare
+  if [ "$last_status" -eq 0 ]; then
+    run ios-pods ios_pods
+    if [ "$last_status" -eq 0 ]; then
+      run ios-release ios_release
+    else
+      skip ios-release 'CocoaPods prerequisite failed'
+    fi
+  else
+    skip ios-pods 'Native prebuild prerequisite failed'
+    skip ios-release 'Native prebuild prerequisite failed'
+  fi
 fi

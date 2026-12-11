@@ -23,7 +23,7 @@ run('exec','-T','db','createdb','-U','locker','staging_upgrade_fixture')
 source = root/'services/api/prisma'
 new_migration = '20261116000000_customer_command_access'
 migrations = sorted(p for p in (source/'migrations').iterdir() if p.is_dir())
-if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window', '20261204000000_heartbeat_observation_time', '20261205000000_firmware_hint', '20261205010000_output_observation', '20261205020000_firmware_input_digest', '20261210000000_locker_map_locations', '20261211000000_locker_display_name', '20261212000000_observation_source_clocks', '20261213000000_owner_access']:
+if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window', '20261204000000_heartbeat_observation_time', '20261205000000_firmware_hint', '20261205010000_output_observation', '20261205020000_firmware_input_digest', '20261210000000_locker_map_locations', '20261211000000_locker_display_name', '20261212000000_observation_source_clocks', '20261213000000_owner_access', '20261214000000_owner_device_sessions']:
     raise SystemExit('Review migration fixture baseline for changed history')
 with tempfile.TemporaryDirectory(prefix='staging-migrations-') as directory:
     target = Path(directory)
@@ -68,8 +68,24 @@ INSERT INTO "CustomerReservationAccess" ("reservationId","tokenHash","paymentInt
         if migration.name == '20261211000000_locker_display_name':
             sql("""INSERT INTO "Locker" (id,code,location,"updatedAt",latitude,longitude)
                 VALUES ('private-map','PRIVATE-FIXTURE','Simulated',now(),45.0,-75.0)""")
+        if migration.name == '20261214000000_owner_device_sessions':
+            sql('''
+INSERT INTO "OwnerAccount" (id,"credentialHash","prototypeEnabledAt")
+VALUES ('prototype-owner',repeat('a',64),NOW());
+INSERT INTO "OwnerSession" (id,"accountId","accessHash","refreshHash","accessExpiresAt","refreshExpiresAt")
+VALUES ('upgrade-owner-session','prototype-owner',repeat('b',64),repeat('c',64),
+        NOW()+INTERVAL '15 minutes',NOW()+INTERVAL '30 days');
+''')
+            owner_before = sql('SELECT to_jsonb(s) FROM "OwnerSession" s;')
         shutil.copytree(migration, target/'migrations'/migration.name)
         migrate()
+        if migration.name == '20261214000000_owner_device_sessions':
+            if sql('SELECT to_jsonb(s) FROM "OwnerSession" s;') != owner_before:
+                raise SystemExit('Migration changed the existing owner session')
+            sql("""UPDATE "OwnerSession" SET "refreshExpiresAt"=NULL WHERE id='upgrade-owner-session';""")
+            if sql('SELECT COUNT(*) FROM "OwnerSession" WHERE "refreshExpiresAt" IS NULL;') != '1':
+                raise SystemExit('Durable owner session could not be recorded')
+            sql('DELETE FROM "OwnerSession"; DELETE FROM "OwnerAccount";')
         if json.loads(sql(snapshot)) != before:
             raise SystemExit('Incremental migration changed fixture history')
     if sql("""SELECT to_jsonb(c)-'ownerSessionId'-'ownerPolicyVersion' FROM "DeviceCommand" c WHERE id='customer-history'""") != customer_history:

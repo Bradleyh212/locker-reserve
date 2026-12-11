@@ -83,7 +83,7 @@ describe('device command boundaries', () => {
       }
     }
   });
-  it('requires opt-in for the five-second customer cooldown and measures it from completion', async () => {
+  it('defaults to an exact five-second customer cooldown from completion and preserves the explicit fallback', async () => {
     jest.useFakeTimers();
     const start = Date.now();
     const lockerId = '518cf2f3-c0db-46b0-8138-f579f76aac3c';
@@ -109,7 +109,7 @@ describe('device command boundaries', () => {
       });
       jest.setSystemTime(start + 4999);
       await expect(check()).rejects.toMatchObject({ response: { retryAt: new Date(start + 24000) } });
-      process.env.CUSTOMER_UNLOCK_COOLDOWN_MS = '5000';
+      delete process.env.CUSTOMER_UNLOCK_COOLDOWN_MS;
       await expect(check()).rejects.toMatchObject({ response: { retryAt: new Date(start + 5000) } });
       jest.setSystemTime(start + 5000);
       await expect(check()).resolves.toMatchObject({ lockerId });

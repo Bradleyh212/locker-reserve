@@ -2,7 +2,7 @@ import { localBase, physicalId, trustedRemote, uuid } from "./live-hold-contract
 import { liveReservationStatus } from "./live-checkout-state.ts";
 import type { Sample } from "./live-payment.ts";
 
-export type Command = { commandId: string; status: string; acknowledged: boolean };
+export type Command = { commandId: string; status: string; acknowledged: boolean; completedAt?: string | null };
 export type Readiness = {
   available: boolean; code: string; paymentState: string; serverNow: string;
   authorizationValidUntil?: string | null;
@@ -18,7 +18,8 @@ const timestamp = (value: unknown): value is string =>
 export function parseCommand(input: unknown): Command {
   const command = input as Command;
   if (!command || typeof command.commandId !== "string" || !uuid.test(command.commandId) ||
-      typeof command.status !== "string" || typeof command.acknowledged !== "boolean")
+      typeof command.status !== "string" || typeof command.acknowledged !== "boolean" ||
+      (command.completedAt != null && !timestamp(command.completedAt)))
     throw Error("Unexpected unlock response");
   return command;
 }
@@ -78,4 +79,19 @@ export async function requestOnce(
 // still requires a fresh READY response after this display reaches zero.
 export function retryDelay(r: Readiness, receivedAt: number, current: number) {
   return Math.max(0, receivedAt + remainingBound(r, r.retryAt) - current);
+}
+
+
+// While the firmware result and fresh door/output telemetry converge, check
+// briefly at the in-flight cadence. A fresh server READY still gates any POST.
+export function nextAccessPoll(r: Readiness | null | undefined, command: Command | null | undefined,
+  receivedAt: number, current: number) {
+  if (r?.retryAt) return Math.max(100, retryDelay(r, receivedAt, current));
+  if (command?.status === "PENDING" || command?.status === "DELIVERY_ATTEMPTED") return 900;
+  if (r?.code === "LOCKER_UNAVAILABLE" && command?.status === "OUTPUT_PULSE_COMPLETED" &&
+      timestamp(command.completedAt)) {
+    const elapsed = Math.max(0, Date.parse(r.serverNow) - Date.parse(command.completedAt)) +
+      Math.max(0, current - receivedAt);
+    if (elapsed < 10000) return 900;
+  }
 }

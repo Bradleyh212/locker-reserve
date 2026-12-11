@@ -1,13 +1,14 @@
 import { fetch as expoFetch } from "expo/fetch";
+import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { useEffect, useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
-import { stagingCheckout } from "./live-hold-contract";
+import { stagingCheckout, tokenFromBytes } from "./live-hold-contract";
 
 const key = "lockerreserve.staging.owner.v1";
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const validToken = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
-type Saved = { refreshToken: string; logoutPending?: true };
+type Saved = { refreshToken: string; nextRefreshToken?: string; logoutPending?: true };
 type Session = { accessToken: string; refreshToken: string; sessionMs: number };
 type Status = "signed-out" | "restoring" | "signed-in" | "offline" | "logout-pending";
 type State = { status: Status; token?: string; expiresAt?: number };
@@ -39,7 +40,9 @@ async function readSaved(): Promise<Saved | null> {
   const raw = await SecureStore.getItemAsync(key, options);
   if (!raw) return null;
   const data: Saved = JSON.parse(raw);
-  if (!validToken(data.refreshToken) || (data.logoutPending !== undefined && data.logoutPending !== true))
+  if (!validToken(data.refreshToken) ||
+      (data.nextRefreshToken !== undefined && !validToken(data.nextRefreshToken)) ||
+      (data.logoutPending !== undefined && data.logoutPending !== true))
     throw Error("Saved owner session is unavailable");
   return data;
 }
@@ -59,15 +62,15 @@ async function post(operation: "login" | "renew" | "logout", body: object) {
   } finally { clearTimeout(timer); }
 }
 
-async function install(value: Session | undefined, startedAt: number) {
+async function install(value: Session | undefined, startedAt: number, recoverable = false) {
   if (!value || !validToken(value.accessToken) || !validToken(value.refreshToken) ||
       !Number.isSafeInteger(value.sessionMs) || value.sessionMs <= 0 || value.sessionMs > 900000)
     throw Error("Unexpected owner session");
   try {
     await SecureStore.setItemAsync(key, JSON.stringify({ refreshToken: value.refreshToken }), options);
   } catch {
-    // An access token is usable only after its renewal credential is recorded.
-    await post("logout", { refreshToken: value.refreshToken }).catch(() => {});
+    // A renewal already has its successor in Keychain and can retry after a write failure.
+    if (!recoverable) await post("logout", { refreshToken: value.refreshToken }).catch(() => {});
     throw Error("Secure owner storage is unavailable");
   }
   if (!shuttingDown) publish({ status: "signed-in", token: value.accessToken, expiresAt: startedAt + value.sessionMs });
@@ -93,7 +96,9 @@ export function ownerSignIn(credential: string) {
 }
 
 async function revoke(saved: Saved) {
-  const result = await post("logout", { refreshToken: saved.refreshToken });
+  const result = await post("logout", {
+    refreshToken: saved.refreshToken, nextRefreshToken: saved.nextRefreshToken,
+  });
   if (!result.ok) throw Error("Server sign-out is pending.");
   await SecureStore.deleteItemAsync(key, options);
   publish({ status: "signed-out" });
@@ -136,15 +141,20 @@ export function restoreOwnerSession(force = false) {
         return;
       }
       if (!ownerAccessToken()) publish({ status: "restoring" });
+      const nextRefreshToken = saved.nextRefreshToken ??
+        tokenFromBytes(await Crypto.getRandomBytesAsync(32));
+      if (!saved.nextRefreshToken)
+        await SecureStore.setItemAsync(key, JSON.stringify({ ...saved, nextRefreshToken }), options);
       const startedAt = performance.now();
-      const response = await post("renew", { refreshToken: saved.refreshToken });
+      const response = await post("renew", { refreshToken: saved.refreshToken, nextRefreshToken });
       if (response.status === 401) {
         await SecureStore.deleteItemAsync(key, options);
         if (!shuttingDown) publish({ status: "signed-out" });
         return;
       }
-      if (!response.ok) throw Error("Owner session verification unavailable");
-      await install(response.data, startedAt);
+      if (!response.ok || response.data?.refreshToken !== nextRefreshToken)
+        throw Error("Owner session verification unavailable");
+      await install(response.data, startedAt, true);
     } catch {
       if (!shuttingDown) {
         publish(pendingLogout ? { status: "logout-pending" } : { status: "offline" });

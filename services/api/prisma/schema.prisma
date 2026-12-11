@@ -245,7 +245,7 @@ model OwnerSession {
   accessHash String @unique
   refreshHash String @unique
   accessExpiresAt DateTime
-  refreshExpiresAt DateTime
+  refreshExpiresAt DateTime?
   revokedAt DateTime?
   commands DeviceCommand[]
   @@index([accountId, revokedAt])

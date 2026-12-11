@@ -29,8 +29,8 @@ async function main() {
     if (action === 'status') return account ?? { enrolled: false };
     if (!account) throw Error('Owner enrollment is required');
     if (action === 'enable') {
-      if (account.disabledAt || process.env.OTA_ENABLED !== 'false')
-        throw Error('Owner and OTA state prevent enabling');
+      if (account.disabledAt || process.env.OTA_ENABLED !== 'false' || process.env.DEVICE_MAX_PULSE_MS !== '5000')
+        throw Error('Owner, OTA or effective API ceiling prevents enabling');
       const device = await tx.lockerDevice.findUnique({ where: { lockerId },
         select: { enabled: true, maxPulseMs: true, actuationEnabled: true, locker: { select: { isActive: true } } } });
       if (!device?.enabled || !device.actuationEnabled || !device.locker.isActive || device.maxPulseMs !== 5000)

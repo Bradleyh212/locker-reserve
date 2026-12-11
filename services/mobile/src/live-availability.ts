@@ -3,11 +3,11 @@ import { fetch as expoFetch } from "expo/fetch";
 import { AppState } from "react-native";
 import { liveCheckoutConfigured, loadDraft, requestHold } from "./live-hold-storage";
 import { holdRemaining } from "./live-checkout-state";
-import { physicalId, type Snapshot } from "./live-hold-contract";
+import { OwnedRequestError, physicalId, type Snapshot } from "./live-hold-contract";
 import { useSlotValidity } from "./slot-validity";
 import { hour, ownedPendingHold, readAvailability, type Locker, type Mode, type Slot } from "./model";
 
-import { useOwnerSession } from "./owner-session";
+import { restoreOwnerSession, useOwnerSession } from "./owner-session";
 import { canEnterPrototypeInvite, usePrototypeInvite } from "./prototype-invite";
 
 type Observation = {
@@ -76,6 +76,10 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
           setSample({ key, rows: inventory, complete, owned, observedAt, receiptObservedAt });
         }
       } catch (error) {
+        if (!stopped && token && error instanceof OwnedRequestError && error.status === 401) {
+          setPrototypeGrant(undefined);
+          void restoreOwnerSession(true);
+        }
         if (!stopped)
           setSample({ key, observedAt, error: request.signal.aborted ? "Availability request timed out." :
             error instanceof Error ? error.message : "Availability is temporarily unavailable." });

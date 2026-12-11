@@ -2,7 +2,7 @@
 
 ## Authorization and data
 
-- Enrollment creates one operator-managed identity with an independently generated 32-byte credential. PostgreSQL stores only SHA-256 hashes. The API issues opaque access tokens valid up to 15 minutes and rotating refresh tokens with a 30-day absolute session limit. Renewal updates the old hash atomically. A lost renewal response may require signing in again. The app stores only the refresh token in device-only Keychain, verifies it at launch, and retries pending logout without restoring access.
+- Enrollment creates one operator-managed identity with an independently generated 32-byte credential. PostgreSQL stores only SHA-256 token hashes. The API issues opaque access tokens valid for 15 minutes. Enrollment persists until logout, revocation, account disable, or credential rotation. The app stores renewal credentials in device-only Keychain and records the successor before renewal. If the response is lost, the phone can recover using the already-current successor. An obsolete token alone cannot renew. On launch and foreground the app verifies the saved session and retries pending logout without restoring access.
 - The migration starts with an empty owner inventory. An operator enables the policy explicitly after enrollment and hardware checks. The immutable prototype locker ID governs scope. The existing reservation receipt remains the independent ownership proof for holds, payment and command history. The owner session grants access to private prototype inventory and is checked alongside the receipt for physical use.
 - Command creation and delivery check the enabled policy version and valid session under database locks. Disabling or re-enabling increments that version, so old queued commands cannot become eligible again. A delivered response already in flight may finish subject to device replay, deadline and cutoff protections.
 - Fresh telemetry, paid active reservation, exact five-second pulse, cooldown, unresolved history, device arming, and OTA checks still apply. The normal administrator and temporary pilot policies remain separate. Merely enabling the dashboard OTA controls still permits owner access while the maintenance window is closed and no transition or update is pending. Resetting owner access preserves the receipt, payment and command history.
@@ -16,20 +16,60 @@
 
 ## Deployment and rollback
 
-- Before considering merge, get green hosted CI and run `sh scripts/test-pr38-mac.sh` on an unrestricted Mac with disposable Docker. Complete fresh and incremental 19-migration, backup/restore, mobile browser, staged route and device verification. Review the dependency audit with the public route exposure in mind.
-- For a separately approved rollout, follow the [protected-main manual deployment](../staging-cd.md#first-rollout-and-automatic-operation). Install the reviewed controller revision, approve only `20261213000000_owner_access` in the migration ledger and verify the backup. Verify that zero owner accounts are enrolled after migration. Keep the 30-second customer default. Check signed webhook and ESP32 WSS along with the existing admin route.
-- Review the optional proxy change separately. Deploy and verify the route with owner policy disabled. Use a signed Release app against the trusted host. Enroll and enable in separate operator actions, after unpowered acceptance and explicit authorization. Enable only after any supervised OTA window or pending work is closed. The short customer cooldown is a separate hardware decision.
+- Before considering merge, get green hosted CI and run `sh scripts/test-pr38-mac.sh` on the Mac with local Docker running. Complete fresh and incremental 20-migration, backup/restore, browser, staged route and device verification. Review full and production-only dependency audits before exposing the mobile routes.
+- For a separately approved rollout, follow the [protected-main manual deployment](../staging-cd.md#first-rollout-and-automatic-operation). Install the reviewed controller revision, verify the backup, and approve pending migrations `20261213000000_owner_access` then `20261214000000_owner_device_sessions` in the migration ledger. Confirm a fresh deployment has no enrolled owner. Set `CUSTOMER_UNLOCK_COOLDOWN_MS=5000` in `/etc/locker-staging/compose.env` to make the intended release value explicit. Keep `CUSTOMER_UNLOCK_PULSE_MS` at the standard zero; the L-001 owner grant supplies its own five-second pulse. Check signed webhook and ESP32 WSS along with the existing admin route.
+- Review the proxy change separately. Copy the active, approved Caddy file to a new root-managed path and append `infra/staging/Caddyfile.mobile-routes`. Pin the combined file via `STAGING_CADDYFILE` in `/etc/locker-staging/compose.env`. Validate the combined file in Caddy before recreating the Caddy service in the approved window. Bring up DNS and trusted TLS for the dedicated hostname under the verified ingress policy. Check the private admin deny paths and device route after switching. Keep owner access disabled while checking routing and installing the signed Release app. Close the temporary customer pilot and any supervised OTA window or pending work before enabling owner access.
 - To contain an issue, use `disable` for the owner policy, `revoke-all` for sessions, or `disable-account` if the primary credential may be compromised. With the physical supply disconnected, inspect outstanding commands. If needed, restore the prior reviewed Caddyfile and remove the dedicated host mapping. Use the protected CD controller rollback for the API/web pair. The additive migration and legacy wake notification are compatible with rollback and retain payments, receipt proofs and command history. Restore a database backup only through the existing approved recovery procedure.
 
-### Operator commands
-
-Use the existing root-managed staging Compose wrapper on the VPS. Generate the owner credential locally with a cryptographic random source, store it in the owner's password manager, and provide only its SHA-256 hex digest via standard input to `enroll` or `rotate`. Avoid command-line arguments, shared terminals, logs and clipboard history for the credential. The owner enters it once in **Settings → Owner access**.
+For the approved Caddy switch, save the previous `STAGING_CADDYFILE` path. From the root-managed checkout with `RELEASE_ID` and `STAGING_ENV_FILE` set as below, validate the candidate from its pinned path before switching the running service.
 
 ```sh
-sh scripts/staging/compose.sh exec -T api node scripts/runtime-config.cjs node scripts/owner-access.cjs status
+sh scripts/staging/compose.sh run --rm --no-deps caddy \
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sh scripts/staging/compose.sh up -d --no-deps --force-recreate --wait caddy
 ```
 
-The command accepts `enroll`, `enable`, `disable`, `revoke-all`, `disable-account`, `rotate` and `status`. `rotate` revokes current sessions and leaves the policy disabled for a separate enable. `revoke-all` invalidates current sessions while allowing a new login with the current enrollment credential. `disable-account` also blocks login until rotation. After initial enable, normal operation needs no SSH command or ten-minute pilot.
+### One-time owner enrollment and activation
+
+After the approved API, migration and HTTPS rollout, generate an independent hardware-owner credential in a private Mac terminal and save it in your password manager. This example prints only the newly generated credential for you.
+
+```sh
+node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))'
+```
+
+In the approved operator shell on the VPS, use the checkout corresponding to the running release. The enrollment prompt is hidden. Only the credential digest reaches the container.
+
+```sh
+cd /opt/lockerreserve-cd
+export RELEASE_ID="$(git rev-parse HEAD)"
+export STAGING_ENV_FILE=/etc/locker-staging/compose.env
+ownerctl() {
+  sh scripts/staging/compose.sh exec -T api \
+    node scripts/runtime-config.cjs node scripts/owner-access.cjs "$@"
+}
+ownerctl status
+python3 -c 'import getpass, hashlib; print(hashlib.sha256(getpass.getpass("Owner credential: ").encode()).hexdigest())' | ownerctl enroll
+ownerctl status
+```
+
+On the signed iPhone Release build, open **Settings → Owner access** and sign in with the same credential. Confirm the device can restore the session after relaunch. After the [physical qualification steps](../testing/persistent-owner-access.md#physical-acceptance-checklist) and explicit activation approval, run:
+
+```sh
+ownerctl enable
+ownerctl status
+```
+
+Confirm L-001 in both Map and List, complete or recover the paid reservation, and run the approved physical acceptance steps. The owner policy and Keychain enrollment now persist through normal API restarts and deployments. Everyday use requires the app, an eligible paid reservation and the existing safety conditions. The short-lived app access token renews automatically over HTTPS.
+
+| Action | Command |
+| --- | --- |
+| Inspect owner policy | `ownerctl status` |
+| Emergency stop for future owner commands | `ownerctl disable` |
+| Revoke all enrolled devices immediately | `ownerctl revoke-all` |
+| Disable owner login and revoke enrolled devices | `ownerctl disable-account` |
+| Replace a credential | Generate a fresh credential and repeat the digest command with `ownerctl rotate` in place of `ownerctl enroll`, then re-enable separately. |
+
+Revocation stops future authorized delivery. A pulse already accepted by the hardware remains subject to the existing firmware cutoff. `revoke-all` leaves the policy configured and allows a new sign-in with the enrollment credential. Rotate or disable the account if that credential may be compromised.
 
 ## Dependency review
 

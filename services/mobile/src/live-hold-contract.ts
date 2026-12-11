@@ -132,9 +132,10 @@ export async function ownedRequest<T>(
     const response = await request(origin + path, {
       method: options.body === undefined ? "GET" : "POST",
       headers: {
-        Authorization: options.prototypeInvite && trustedRemote(origin) && path === "/public/reservations/hold"
-          ? `LockerPrototype ${draft.token}.${options.prototypeInvite}`
-          : options.ownerToken && trustedRemote(origin) ? `LockerOwner ${options.ownerToken}.${draft.token}` : `Bearer ${draft.token}`,
+        Authorization: options.ownerToken && trustedRemote(origin)
+          ? `LockerOwner ${options.ownerToken}.${draft.token}`
+          : options.prototypeInvite && trustedRemote(origin) && path === "/public/reservations/hold"
+            ? `LockerPrototype ${draft.token}.${options.prototypeInvite}` : `Bearer ${draft.token}`,
         "Content-Type": "application/json",
         ...(options.key ? { "Idempotency-Key": options.key } : {}),
       },

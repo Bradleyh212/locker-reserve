@@ -41,43 +41,89 @@ describe('mobile owner sessions', () => {
         accessHash: digest(tokens.accessToken),
         refreshHash: digest(tokens.refreshToken),
         accessExpiresAt: new Date(now + 900000),
-        refreshExpiresAt: new Date(now + 30 * 86400000),
+        refreshExpiresAt: null,
       },
     });
   });
 
-  it('rotates atomically with a fixed deadline and rejects a concurrent or expired refresh', async () => {
+  it('rotates atomically and recovers a lost response only with the active successor', async () => {
+    const next = 'b'.repeat(43);
     const refreshHash = digest(credential);
-    const deadline = new Date(now + 1000);
-    db.ownerSession.findUnique.mockResolvedValue({
+    const nextHash = digest(next);
+    const session = {
       id: 'session',
-      refreshExpiresAt: deadline,
-    });
-    db.ownerSession.updateMany
-      .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValueOnce({ count: 0 });
-    expect((await service.renew(credential)).sessionMs).toBe(1000);
-    expect(db.ownerSession.updateMany).toHaveBeenCalledWith(
+      refreshHash,
+      refreshExpiresAt: new Date(now + 1000),
+    };
+    db.ownerSession.findUnique
+      .mockResolvedValueOnce(session)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        ...session,
+        refreshHash: nextHash,
+        refreshExpiresAt: null,
+      });
+    db.ownerSession.updateMany.mockResolvedValue({ count: 1 });
+    expect((await service.renew(credential, next)).refreshToken).toBe(next);
+    expect(db.ownerSession.updateMany).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         where: expect.objectContaining({
-          id: 'session',
+          id: session.id,
           refreshHash,
           revokedAt: null,
         }),
         data: expect.objectContaining({
-          accessExpiresAt: deadline,
-          refreshExpiresAt: deadline,
+          refreshHash: nextHash,
+          refreshExpiresAt: null,
         }),
       }),
     );
-    await expect(service.renew(credential)).rejects.toMatchObject({
-      status: 401,
-    });
-    jest.setSystemTime(deadline);
-    await expect(service.renew(credential)).rejects.toMatchObject({
-      status: 401,
-    });
+    jest.setSystemTime(now + 365 * 86400000);
+    expect((await service.renew(credential, next)).refreshToken).toBe(next);
+    expect(db.ownerSession.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          refreshHash: nextHash,
+          revokedAt: null,
+        }),
+      }),
+    );
+    await expect(
+      service.renew(credential, 'c'.repeat(43)),
+    ).rejects.toMatchObject({ status: 401 });
     expect(db.ownerSession.updateMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a concurrent rotation loser and retains legacy expiration until successful renewal', async () => {
+    const deadline = new Date(now + 1000);
+    db.ownerSession.findUnique.mockResolvedValue({
+      id: 'session',
+      refreshHash: digest(credential),
+      refreshExpiresAt: deadline,
+    });
+    db.ownerSession.updateMany.mockResolvedValue({ count: 0 });
+    await expect(
+      service.renew(credential, 'b'.repeat(43)),
+    ).rejects.toMatchObject({ status: 401 });
+    jest.setSystemTime(deadline);
+    await expect(
+      service.renew(credential, 'b'.repeat(43)),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(db.ownerSession.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('can log out even when the last renewal response was lost', async () => {
+    const next = 'b'.repeat(43);
+    await service.logout(credential, next);
+    expect(db.ownerSession.updateMany).toHaveBeenCalledWith({
+      where: {
+        refreshHash: { in: [digest(credential), digest(next)] },
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date(now) },
+    });
   });
 
   it('separates an authenticated session from a disabled or revoked prototype grant', async () => {

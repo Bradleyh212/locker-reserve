@@ -5,7 +5,6 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ownerAccountId, type OwnerAccess } from './owner-policy';
 
 const ACCESS_MS = 15 * 60_000;
-const SESSION_MS = 30 * 24 * 60 * 60_000;
 const invalid = () => new UnauthorizedException('Owner sign-in required');
 const emptyHash = Buffer.alloc(32);
 
@@ -15,11 +14,9 @@ function secret(value: unknown): string {
   return digest(value);
 }
 
-function issue(now: number, sessionDeadline = now + SESSION_MS) {
+function issue(now: number, refreshToken = issueToken()) {
   const accessToken = issueToken();
-  const refreshToken = issueToken();
-  const accessExpiresAt = new Date(Math.min(now + ACCESS_MS, sessionDeadline));
-  const refreshExpiresAt = new Date(sessionDeadline);
+  const accessExpiresAt = new Date(now + ACCESS_MS);
   return {
     response: {
       accessToken,
@@ -30,7 +27,7 @@ function issue(now: number, sessionDeadline = now + SESSION_MS) {
       accessHash: digest(accessToken),
       refreshHash: digest(refreshToken),
       accessExpiresAt,
-      refreshExpiresAt,
+      refreshExpiresAt: null,
     },
   };
 }
@@ -60,27 +57,38 @@ export class OwnerService {
     });
   }
 
-  async renew(token: unknown) {
+  async renew(token: unknown, replacement: unknown) {
     const refreshHash = secret(token);
+    const nextHash = secret(replacement);
+    if (refreshHash === nextHash) throw invalid();
     return this.db.$transaction(async (tx) => {
-      // Compare the old credential again in the update. Only one rotation wins.
-      const now = Date.now();
-      const session = await tx.ownerSession.findUnique({
+      // The phone saves the successor before sending. If the response was lost,
+      // presenting that already-current successor can recover a fresh access token.
+      const previous = await tx.ownerSession.findUnique({
         where: { refreshHash },
       });
+      const session =
+        previous ??
+        (await tx.ownerSession.findUnique({
+          where: { refreshHash: nextHash },
+        }));
+      const now = Date.now();
       if (
         !session ||
         session.revokedAt ||
-        session.refreshExpiresAt.getTime() <= now
+        (session.refreshExpiresAt && session.refreshExpiresAt.getTime() <= now)
       )
         throw invalid();
-      const tokens = issue(now, session.refreshExpiresAt.getTime());
+      const tokens = issue(now, replacement as string);
       const changed = await tx.ownerSession.updateMany({
         where: {
           id: session.id,
-          refreshHash,
+          refreshHash: session.refreshHash,
           revokedAt: null,
-          refreshExpiresAt: { gt: new Date(now) },
+          OR: [
+            { refreshExpiresAt: null },
+            { refreshExpiresAt: { gt: new Date(now) } },
+          ],
           account: { is: { disabledAt: null } },
         },
         data: tokens.data,
@@ -90,10 +98,11 @@ export class OwnerService {
     });
   }
 
-  async logout(token: unknown) {
-    const refreshHash = secret(token);
+  async logout(token: unknown, pending?: unknown) {
+    const hashes = [secret(token)];
+    if (pending !== undefined) hashes.push(secret(pending));
     await this.db.ownerSession.updateMany({
-      where: { refreshHash, revokedAt: null },
+      where: { refreshHash: { in: hashes }, revokedAt: null },
       data: { revokedAt: new Date() },
     });
   }

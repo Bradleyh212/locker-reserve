@@ -32,11 +32,11 @@ const login = (secret = credential) =>
     .http()
     .post(authRoute + '/login')
     .send({ credential: secret });
-const renew = (refreshToken: string) =>
+const renew = (refreshToken: string, nextRefreshToken = proof()) =>
   h
     .http()
     .post(authRoute + '/renew')
-    .send({ refreshToken });
+    .send({ refreshToken, nextRefreshToken });
 const discovery = (accessToken?: string) =>
   h
     .http()
@@ -92,7 +92,7 @@ it('limits login and requires the separately enabled policy for private inventor
   await login().expect(429);
 });
 
-it('expires access, rotates refresh once, and applies logout and absolute expiry', async () => {
+it('expires access, recovers durable rotation, and revokes the enrolled device immediately', async () => {
   const first = (await login().expect(200)).body;
   await enable();
   h.advance(15 * 60_000 - 1);
@@ -107,16 +107,23 @@ it('expires access, rotates refresh once, and applies logout and absolute expiry
   const rotated = attempts.find((result) => result.status === 200)!.body;
   expect(rotated.refreshToken).not.toBe(first.refreshToken);
   await discovery(rotated.accessToken).expect(200);
+  await renew(first.refreshToken).expect(401);
+  h.advance(365 * 24 * 60 * 60_000);
+  const recovered = (
+    await renew(first.refreshToken, rotated.refreshToken).expect(200)
+  ).body;
+  await discovery(rotated.accessToken).expect(401);
+  await discovery(recovered.accessToken).expect(200);
   await h
     .http()
     .post(authRoute + '/logout')
-    .send({ refreshToken: rotated.refreshToken })
+    .send({
+      refreshToken: first.refreshToken,
+      nextRefreshToken: rotated.refreshToken,
+    })
     .expect(204);
-  await discovery(rotated.accessToken).expect(401);
+  await discovery(recovered.accessToken).expect(401);
   await renew(rotated.refreshToken).expect(401);
-  const second = (await login().expect(200)).body;
-  h.advance(30 * 24 * 60 * 60_000);
-  await renew(second.refreshToken).expect(401);
 });
 
 it('retains policy and receipt across service instances, while enforcing both owner proofs', async () => {
@@ -224,3 +231,76 @@ it.each(['policy', 'session', 'ota', 'otaQueued', 'healthy'] as const)(
     }
   },
 );
+
+it('enforces the owner retry boundary exactly five seconds after the recorded completion', async () => {
+  const previous = process.env;
+  process.env = {
+    ...previous,
+    CUSTOMER_UNLOCK_PULSE_MS: '0',
+    DEVICE_MAX_PULSE_MS: '5000',
+    OTA_ENABLED: 'false',
+    OTA_WINDOW_CONTROL: 'true',
+  };
+  delete process.env.CUSTOMER_UNLOCK_COOLDOWN_MS;
+  try {
+    const session = (await login().expect(200)).body;
+    await enable();
+    const { response, token } = await hold(session.accessToken);
+    expect(response.status).toBe(201);
+    const id = response.body.id;
+    h.proofs.set(id, token);
+    await h.pay(id).expect(201);
+    await h.webhook(h.event(id)).expect(201);
+    const auth = `LockerOwner ${session.accessToken}.${token}`;
+    const base = `/v1/customer/reservations/${id}`;
+    const read = () =>
+      h
+        .http()
+        .get(base + '/access')
+        .set('Authorization', auth);
+    const unlock = (key = randomUUID()) =>
+      h
+        .http()
+        .post(base + '/unlock-requests')
+        .set('Authorization', auth)
+        .set('Idempotency-Key', key);
+    await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+    const firstKey = randomUUID();
+    const first = (await unlock(firstKey).expect(202)).body;
+    await h.next().expect(200);
+    // Deliver late enough to distinguish issue time from the result timestamp.
+    h.advance(7500);
+    await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+    await h.result(first.commandId).expect(200);
+    const retryAt = new Date(h.now + 5000).toISOString();
+
+    h.advance(4999);
+    expect((await read().expect(200)).body).toMatchObject({
+      available: false,
+      code: 'COOLDOWN',
+      retryAt,
+    });
+    expect((await unlock().expect(409)).body).toMatchObject({
+      code: 'COOLDOWN',
+      retryAt,
+    });
+    expect((await unlock(firstKey).expect(202)).body.commandId).toBe(
+      first.commandId,
+    );
+
+    h.advance(1);
+    expect((await read().expect(200)).body).toMatchObject({
+      available: true,
+      code: 'READY',
+    });
+    await h.heartbeat('OPEN', 'INACTIVE', h.now);
+    await unlock().expect(409);
+    h.advance(1);
+    await h.heartbeat('CLOSED', 'INACTIVE', h.now);
+    const second = (await unlock().expect(202)).body;
+    expect(second.commandId).not.toBe(first.commandId);
+    expect(await h.db.deviceCommand.count()).toBe(2);
+  } finally {
+    process.env = previous;
+  }
+});

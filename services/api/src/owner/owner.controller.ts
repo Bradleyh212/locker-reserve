@@ -37,23 +37,31 @@ export class OwnerController {
 
   @Post('renew')
   @HttpCode(200)
-  async renew(@Req() request: Request, @Body('refreshToken') token: unknown) {
+  async renew(
+    @Req() request: Request,
+    @Body('refreshToken') token: unknown,
+    @Body('nextRefreshToken') replacement: unknown,
+  ) {
     await this.cache.limitAccess(
       'owner-renew:' + digest(request.ip ?? 'unknown'),
       30,
       60,
     );
-    return this.owner.renew(token);
+    return this.owner.renew(token, replacement);
   }
 
   @Post('logout')
   @HttpCode(204)
-  async logout(@Req() request: Request, @Body('refreshToken') token: unknown) {
+  async logout(
+    @Req() request: Request,
+    @Body('refreshToken') token: unknown,
+    @Body('nextRefreshToken') pending: unknown,
+  ) {
     await this.cache.limitAccess(
       'owner-logout:' + digest(request.ip ?? 'unknown'),
       30,
       60,
     );
-    await this.owner.logout(token);
+    await this.owner.logout(token, pending);
   }
 }

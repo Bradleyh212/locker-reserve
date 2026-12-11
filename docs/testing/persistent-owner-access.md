@@ -15,7 +15,7 @@ Candidate starts at protected main `e77b2b8` (PR #38). The operator reported all
 
 The extra read round trips are a confirmed source of gesture-to-POST delay. The contribution of WSS delivery, blocking device requests, or polling fallback to the operator's intermittent physical latency is unmeasured. Build 116 can be used for baseline GPIO capture. A separately approved diagnostic firmware build provides command-correlated serial timing. The candidate leaves firmware delivery scheduling and the HTTPS fallback intervals in place.
 
-The five-second output pulse is separate from the cooldown. Standard customer mode retains the existing 30-second interval from issue time. The short local bench mode and the staging administrator cooldown do not set the deployed customer cooldown. After hardware qualification and separate operator approval, `CUSTOMER_UNLOCK_COOLDOWN_MS=5000` selects five seconds from the server-recorded result for five-second customer pulses. Result delivery, a fresh CLOSED door, fresh INACTIVE output, pending or uncertain commands, acknowledgement followed by heartbeat, OTA state and authorization can add waiting. The countdown uses the server's `retryAt` and a monotonic client clock. The slider is enabled only after a fresh READY response.
+The five-second output pulse is separate from the five-second retry cooldown. The default for five-second customer commands is now `CUSTOMER_UNLOCK_COOLDOWN_MS=5000`. The server uses the authenticated command result's recorded `completedAt`. A delayed result can shift server eligibility later than the physical falling edge. At `completedAt + 4999 ms` the server returns `409 COOLDOWN` with its `retryAt`; at `+5000 ms` the cooldown has elapsed. A fresh CLOSED door and INACTIVE output, valid payment and owner authorization, no unresolved commands, OTA clearance, command idempotency and automatic cutoff still govern activation. Other administrative and local bench settings keep their existing behavior. The app anchors its countdown to the server timestamp, refreshes when due, and briefly checks for fresh telemetry after a completed result. Only a fresh READY response enables the slider.
 
 ## Physical timing protocol
 
@@ -35,24 +35,25 @@ The five-second output pulse is separate from the cooldown. Standard customer mo
 - [ ] Restore the owner session. Confirm L-001 in Map and List, a new paid Stripe test reservation, and recovery of a pre-existing paid receipt. Confirm a signed-out installation cannot discover L-001 or access someone else's receipt.
 - [ ] Watch My Locker across at least ten background refresh cycles. Check artwork, timer, reservation details and slider at rest and through a slide spanning refresh. Repeat with VoiceOver, large text and reduced motion.
 - [ ] Release a partial gesture, then deliberately invalidate access while dragging. Observe zero POSTs. Complete an authorized gesture once, capture the single command ID, then verify the correct independent GPIO, delivery and result states. Simulate a dropped response in the test setup and verify GET-only recovery.
-- [ ] Confirm pulse cutoff, server cooldown boundary, closed-door/fresh-output restrictions, outage and stale telemetry behavior, and disconnected WSS fallback. Validate any shorter cooldown with the supply disconnected and the hardware ratings reviewed.
+- [ ] Confirm pulse cutoff, server cooldown boundary, closed-door/fresh-output restrictions, outage and stale telemetry behavior, and disconnected WSS fallback. Verify the five-second server cooldown on the bench with the 12 V supply disconnected. For separately approved powered acceptance, record the installed coil and driver ratings, check cutoff and current, and supervise the physical trial.
 - [ ] Confirm emergency disable, session revocation, outage recovery, and OTA pause block new operations. Confirm administrator activation and the supervised temporary diagnostics path under their own authorization.
 
 ## Automated verification
 
-The local consolidated run recorded 12 passed, 4 blocked attempts and 10 skipped stages in installed-dependency mode. It used only fixtures and was separate from the operator's completed PR #38 run.
+Run `sh scripts/test-pr38-mac.sh` from this branch with Docker Desktop, Xcode and CocoaPods available. It uses disposable databases and fixture values, records each stage in `.local-dev/pr38-mac.*/summary.txt`, and continues through independent failures. Use `--use-installed` to reuse npm packages and Chromium in an existing checkout. The Xcode step builds a copy of the mobile project with signing disabled and checks the embedded JavaScript. Signed iPhone installation is a separate acceptance step. This session recorded 21 passed stages, 11 blocked attempts and 11 prerequisite skips. Focused local checks also ran against the final mobile and API edits.
 
-| Area | Candidate result |
+| Area | Local candidate result |
 | --- | --- |
-| API | Prisma client generation, TypeScript, Nest production compile and module wiring passed. 79/79 application unit tests passed. 15/16 tooling cases passed and the database-backed publication fixture was skipped. |
-| Mobile | ESLint, TypeScript and 41/41 unit tests passed. Playwright discovered 13 browser tests. The sandbox prevented the Expo loopback listener from starting. |
-| Web | TypeScript and ESLint passed with one existing navigation warning. The production build could not fetch Google Fonts. Browser checks require a successful build. |
-| Firmware | Host protocol, cutoff, heartbeat, WSS scheduling and OTA tests passed. Four example sketches and the fixture cloud profile compiled. The WSS dashboard OTA build passed both partition checks. |
-| Staging tooling | Runtime configuration 10/10, OTA window 4/4 and CD controller 11/11 passed. Three HTTP/WSS tests could not bind a listener. Docker socket access blocked the PostgreSQL/Redis suites, public-route rehearsal, migration and restore checks. |
-| iOS release | Expo prebuild, local iOS module autolinking and the iOS Hermes bundle export passed. CocoaPods could not reach the Hermes repository, and source fallback requires CMake. Signed Release installation and physical acceptance remain pending. |
+| API | Prisma generation, TypeScript and Nest build passed. Application unit tests passed 81/81. Tooling passed 15, with the database-backed fixture skipped. Three HTTP/WSS tests could not bind loopback listeners. |
+| Mobile | ESLint, TypeScript and 42/42 unit tests passed. The Playwright runner could not start its local Expo server on port 8193 in this session. |
+| Web | TypeScript and ESLint passed. The production build could not fetch Geist fonts, so the dependent browser suite did not run. |
+| Firmware and staging tooling | Firmware host checks passed. Runtime configuration passed 10/10, OTA window checks 4/4 and CD controller checks 11/11. The current candidate makes no firmware changes since the previous compile check. |
+| Database and remote routes | The Docker socket was inaccessible here. The Mac script includes 20-migration fresh and upgrade checks, reservation integration, TLS route isolation, container recreation and owner enrollment, durable rotation and revocation checks. Actual remote Wi-Fi and cellular acceptance remains pending. |
+| Dependency audit | All six full and production-only audit requests failed to reach the npm registry. No updated counts were obtained. |
+| iOS Release | Expo prebuild and the final Hermes JavaScript export passed. CocoaPods could not resolve `cdn.cocoapods.org`. Native Release, signing and iPhone acceptance remain pending. |
 
 ## PR summary
 
-- Add opt-in, revocable mobile owner access to the enrolled prototype while retaining receipt ownership, Stripe authorization, supervised OTA and the temporary pilot.
+- Add durable, revocable owner enrollment for L-001, with renewal recovery after a lost response. Keep receipt ownership, Stripe authorization, supervised OTA and administrator access.
 - Remove redundant unlock preflight reads from the gesture path, keep refreshes visually silent, and measure server retry eligibility independently of the output pulse.
 - Add an optional mobile HTTPS route allowlist, standalone Xcode build instructions, command-correlated timing records and an operator acceptance procedure.

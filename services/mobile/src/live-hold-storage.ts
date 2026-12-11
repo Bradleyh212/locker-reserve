@@ -51,7 +51,11 @@ async function prepareDraft(terms: Terms): Promise<Draft> {
   return d;
 }
 export function requestHold(d: Draft, operation: "create" | "recover" | "cancel", id?: string) {
-  return holdRequest(base(), d, operation, id, expoFetch, prototypeInvite(), ownerAccessToken());
+  const ownerToken = operation === "create" ? ownerAccessToken() : undefined;
+  return holdRequest(base(), d, operation, id, expoFetch, prototypeInvite(), ownerToken).catch(error => {
+    if (ownerToken && error instanceof OwnedRequestError && error.status === 401) void restoreOwnerSession(true);
+    throw error;
+  });
 }
 // Only explicitly clear a freshly recovered terminal, unpaid, unbound receipt.
 export async function discardTerminal(d: Draft, s: Snapshot) {

@@ -34,14 +34,15 @@ const outcomes = ['OUTPUT_PULSE_COMPLETED', 'REJECTED', 'FAILED', 'UNKNOWN'];
 function cooldownEnd(
   command: { issuedAt: Date; completedAt?: Date | null },
   administrator: boolean,
-  optInCustomerCooldown: boolean,
+  fiveSecondCustomerPulse: boolean,
 ) {
   const configured = process.env.ADMIN_UNLOCK_COOLDOWN_MS;
   if (administrator && configured !== undefined) {
     const duration = configured === '5000' ? 5000 : COOLDOWN_MS;
     return (command.completedAt ?? command.issuedAt).getTime() + duration;
   }
-  if (optInCustomerCooldown && process.env.CUSTOMER_UNLOCK_COOLDOWN_MS === '5000' && command.completedAt)
+  const customerCooldown = process.env.CUSTOMER_UNLOCK_COOLDOWN_MS ?? '5000';
+  if (fiveSecondCustomerPulse && customerCooldown === '5000' && command.completedAt)
     return command.completedAt.getTime() + 5000;
   if (
     process.env.NODE_ENV !== 'production' &&
