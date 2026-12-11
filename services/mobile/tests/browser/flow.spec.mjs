@@ -323,3 +323,40 @@ test("returning from drawer settings restores the explorer and its selection", a
     page.getByRole("heading", { name: "STEM Complex" }),
   ).toBeVisible();
 });
+
+test("an active slide keeps its position through a countdown tick and a partial release sends nothing", async ({ page }) => {
+  const posts = [];
+  page.on("request", request => {
+    if (request.method() === "POST") posts.push(request.url());
+  });
+  await page.addInitScript(() => localStorage.setItem("lockerreserve.demo.bookings.v1", JSON.stringify([{
+    id: "preview-slider", start: Date.now() - 30000, hours: 1,
+    locker: { id: "uc-104", code: "L-104", location: "University Centre" },
+  }])));
+  await page.goto("/my-locker?id=preview-slider");
+  const thumb = page.getByRole("button", { name: "Slide to unlock" });
+  await expect(thumb).toBeVisible();
+  const origin = await thumb.boundingBox();
+  const track = await thumb.locator("..").boundingBox();
+  const x = origin.x + origin.width / 2;
+  const y = origin.y + origin.height / 2;
+  const travel = track.width - origin.width - 8;
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + travel / 2, y, { steps: 8 });
+  await expect.poll(async () => Math.round((await thumb.boundingBox()).x - origin.x))
+    .toBeGreaterThan(travel / 3);
+  await page.waitForTimeout(1100);
+  expect((await thumb.boundingBox()).x - origin.x).toBeGreaterThan(travel / 3);
+  await page.mouse.up();
+  await expect(page.getByText("Demo unlock simulated successfully.")).toHaveCount(0);
+  await expect.poll(async () => Math.round((await thumb.boundingBox()).x - origin.x)).toBe(0);
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + travel, y, { steps: 12 });
+  await page.mouse.up();
+  await expect(page.getByText("Demo unlock simulated successfully.")).toBeVisible();
+  expect(posts).toEqual([]);
+});

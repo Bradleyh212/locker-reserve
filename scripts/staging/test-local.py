@@ -43,7 +43,9 @@ PROXY_IP=172.30.91.2
     import maintenance
     legacy = temporary/'legacy-Caddyfile'
     reviewed = (root/'infra/staging/Caddyfile').read_text()
-    legacy.write_text(reviewed.replace(maintenance.OTA_PATHS, '').replace('/v1/device/live ', ''))
+    mobile_routes = (root/'infra/staging/Caddyfile.mobile-routes').read_text().replace(
+        'mobile.lockerreserve.com', 'mobile.localhost')
+    legacy.write_text((reviewed + '\n' + mobile_routes).replace(maintenance.OTA_PATHS, '').replace('/v1/device/live ', ''))
     with envfile.open('a') as stream:
         stream.write(f'STAGING_CADDYFILE={legacy}\n')
     def write_override(allow):
@@ -82,15 +84,32 @@ PROXY_IP=172.30.91.2
         # Fresh strict TLS client tests denied requests before enabling exact tester IP.
         import http.client, socket
         context=ssl.create_default_context(cafile=ca)
-        def status(host,path,headers=None):
+        def status(host,path,headers=None,method='GET'):
             connection=http.client.HTTPSConnection(host,58443,context=context)
             connection.sock=context.wrap_socket(socket.create_connection(('127.0.0.1',58443)),server_hostname=host)
-            connection.request('GET',path,headers=headers or {})
+            connection.request(method,path,headers=headers or {})
             response=connection.getresponse();code=response.status;response.read();connection.close();return code
         for host,path in [('staging.localhost','/book'),('staging.localhost','/api/auth/me'),('api-staging.localhost','/auth/me')]:
             if status(host,path,{'X-Forwarded-For':'192.0.2.1'})!=403: raise RuntimeError('Private boundary bypass')
         if status('api-staging.localhost','/v1/device/commands/next')!=401: raise RuntimeError('Device auth bypass')
         print('PASS private pages/admin blocked, spoofing rejected, device auth retained',flush=True)
+        for method,path,expected in [
+            ('GET','/public/lockers/discovery',200),
+            ('GET','/public/reservations/recovery',400),
+            ('GET','/public/reservations/63b82e6e-0f8c-48d7-8f12-27ae31c297d9',401),
+            ('POST','/v1/owner/session/login',401),
+            ('GET','/v1/owner/session/login',404),
+            ('DELETE','/public/reservations/recovery',404),
+            ('GET','/v1/admin/devices',404),
+            ('GET','/auth/me',404),
+            ('GET','/api/auth/me',404),
+            ('GET','/v1/device/live',404),
+            ('POST','/payments/webhook',404),
+            ('GET','/health',404),
+        ]:
+            if status('mobile.localhost',path,{'X-Forwarded-For':'192.0.2.1'},method)!=expected:
+                raise RuntimeError(f'Mobile route boundary rejected its expected status: {method} {path}')
+        print('PASS mobile method and path allowlist, private routes remain inaccessible',flush=True)
         from maintenance_fixture import exercise, exercise_proxy
         fixture_env = {**env, 'STAGING_IMAGES_FILE': str(override)}
         exercise_proxy(temporary, fixture_env, status)

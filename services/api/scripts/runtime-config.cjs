@@ -35,6 +35,8 @@ function configuration(env) {
     throw new Error('Invalid staging pulse policy');
   if (env.ADMIN_UNLOCK_COOLDOWN_MS !== undefined && !['5000', '30000'].includes(env.ADMIN_UNLOCK_COOLDOWN_MS))
     throw new Error('Invalid staging administrator cooldown');
+  if (env.CUSTOMER_UNLOCK_COOLDOWN_MS !== undefined && !['5000', '30000'].includes(env.CUSTOMER_UNLOCK_COOLDOWN_MS))
+    throw new Error('Invalid staging customer cooldown');
   const adminCeiling = env.OTA_ENABLED === 'false' ? ceiling : '0';
   // A restarted API after the supervised deadline must still serve read-only customer traffic.
   const effectiveCustomerPulse = customerPulse === '5000' && deadline <= now ? '0' : customerPulse;

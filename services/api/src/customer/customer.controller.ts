@@ -19,7 +19,11 @@ import {
 import type { Request, Response } from 'express';
 import { RedisCacheService } from '../cache/redis-cache.service';
 import { CustomerAccessService } from './customer-access.service';
+import { ownerAuthorization } from '../owner/owner-policy';
+import { OwnerService } from '../owner/owner.service';
 import { digest } from './access-policy';
+
+type TimedCustomerRequest = Request & { lockerAccessReceivedAt?: number };
 
 @Injectable()
 export class CustomerRequestGuard implements CanActivate {
@@ -28,7 +32,8 @@ export class CustomerRequestGuard implements CanActivate {
     const http = context.switchToHttp();
     http.getResponse<Response>().setHeader('Cache-Control', 'no-store');
     http.getResponse<Response>().setHeader('Referrer-Policy', 'no-referrer');
-    const req = http.getRequest<Request>();
+    const req = http.getRequest<TimedCustomerRequest>();
+    req.lockerAccessReceivedAt = Date.now();
     const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(
       req.socket.remoteAddress ?? '',
     );
@@ -46,14 +51,15 @@ export class CustomerRequestGuard implements CanActivate {
 @UseGuards(CustomerRequestGuard)
 export class CustomerController {
   private logger = new Logger(CustomerController.name);
-  constructor(private access: CustomerAccessService) {}
+  constructor(private access: CustomerAccessService, private owner: OwnerService) {}
 
   @Get(':id/access')
-  readiness(
+  async readiness(
     @Param('id') id: string,
     @Headers('authorization') header?: string,
   ) {
-    return this.access.readiness(id, header);
+    const scoped = ownerAuthorization(header);
+    return this.access.readiness(id, scoped?.receipt ?? header, await this.owner.prototype(scoped?.token));
   }
 
   @Post(':id/unlock-requests')
@@ -63,7 +69,9 @@ export class CustomerController {
     @Headers('authorization') header: string | undefined,
     @Headers('idempotency-key') key: string | undefined,
     @Body() body: unknown,
+    @Req() request: TimedCustomerRequest,
   ) {
+    const receivedAt = request.lockerAccessReceivedAt ?? Date.now();
     try {
       if (
         body != null &&
@@ -74,7 +82,9 @@ export class CustomerController {
         throw new BadRequestException(
           'Unlock parameters are selected by the server',
         );
-      return await this.access.unlock(id, header, key);
+      const scoped = ownerAuthorization(header);
+      return await this.access.unlock(id, scoped?.receipt ?? header, key,
+        await this.owner.prototype(scoped?.token), receivedAt);
     } catch (error) {
       // Log only the decision; never log the header, body, token, or supplied path.
       this.logger.warn({

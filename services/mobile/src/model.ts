@@ -145,16 +145,19 @@ export async function readAvailability(
   signal: AbortSignal,
   request = fetch,
   prototypeInvite?: string,
+  ownerToken?: string,
 ): Promise<{ rows: Locker[]; complete: boolean; prototypeVisibilityMs?: number }> {
   const url = new URL(availabilityUrl(base, slot));
 
-  const scoped = prototypeInvite && stagingCheckout(base, "native");
+  const trusted = stagingCheckout(base, "native");
+  const scoped = trusted && (prototypeInvite || ownerToken);
   const response = await request(url.toString(), {
     method: "GET",
     credentials: "omit",
     headers: {
       Accept: "application/vnd.lockerreserve.availability.v2+json",
-      ...(scoped ? { Authorization: `LockerPrototype ${prototypeInvite}` } : {}),
+      ...(trusted && prototypeInvite ? { Authorization: `LockerPrototype ${prototypeInvite}` } :
+        trusted && ownerToken ? { Authorization: `LockerOwner ${ownerToken}` } : {}),
     },
     redirect: "error",
     signal,

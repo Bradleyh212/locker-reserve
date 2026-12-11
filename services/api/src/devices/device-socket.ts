@@ -21,13 +21,25 @@ export class DeviceSocket implements OnModuleDestroy {
   }
   private firmwareHint = (id: string) => this.hint(id, 'ota_available');
   private wake = (id: string) => this.hint(id, 'wake');
+  private wakeTrace = (payload: string) => {
+    // PostgreSQL notifies both channels in order, after command commit.
+    let trace: { deviceId?: unknown; commandId?: unknown };
+    try { trace = JSON.parse(payload); } catch { return; }
+    if (!trace || typeof trace.deviceId !== 'string' || typeof trace.commandId !== 'string' ||
+        !/^[0-9a-f-]{36}$/i.test(trace.commandId)) return;
+    const { deviceId, commandId } = trace;
+    const socket = this.sessions.get(deviceId);
+    this.logger.log({ event: 'device_command_wake', commandId,
+      observedAt: new Date().toISOString(),
+      socketReady: socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 1024 });
+  };
   private hint(id: string, frame: 'wake' | 'ota_available') {
     const socket = this.sessions.get(id);
     if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 1024) socket.send(frame);
   };
   attach(server: Server) {
     if (process.env.DEVICE_WSS_ENABLED !== 'true' || this.attached.has(server)) return;
-    if (!this.attached.size) this.feed.on('locker_wake', this.wake).on('locker_firmware', this.firmwareHint);
+    if (!this.attached.size) this.feed.on('locker_wake', this.wake).on('locker_wake_trace', this.wakeTrace).on('locker_firmware', this.firmwareHint);
     this.attached.add(server);
     server.on('upgrade', this.upgrade);
   }
@@ -129,7 +141,7 @@ export class DeviceSocket implements OnModuleDestroy {
   };
   onModuleDestroy() {
     for (const server of this.attached) server.off('upgrade', this.upgrade);
-    this.feed.off('locker_wake', this.wake).off('locker_firmware', this.firmwareHint);
+    this.feed.off('locker_wake', this.wake).off('locker_wake_trace', this.wakeTrace).off('locker_firmware', this.firmwareHint);
     for (const socket of this.sessions.values()) socket.terminate();
     this.server.close();
   }

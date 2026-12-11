@@ -1,6 +1,7 @@
 import { useHoldClock } from "../src/live-reservation-summary";
+import type { Sample } from "../src/live-payment";
 import { useLiveDigitalKey } from "../src/live-digital-key";
-import { canUnlock, freshDoor, mayReplaceKey, remainingBound } from "../src/live-access-contract";
+import { canUnlock, freshDoor, mayReplaceKey, remainingBound, retryDelay, type Readiness } from "../src/live-access-contract";
 import { liveCheckoutConfigured } from "../src/live-hold-storage";
 import { liveReservationStatus, receiptBooking, serverTime } from "../src/live-checkout-state";
 import { useSession } from "../src/session";
@@ -13,6 +14,7 @@ import { Pressable,
 import { useSaved } from "../src/saved";
 import { Bookmark } from "lucide-react-native";
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -46,7 +48,7 @@ function countdown(ms: number) {
 
 export default function MyLocker() {
   const saved = useSaved();
-  const { width, height } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const [bodyHeight, setBodyHeight] = useState(0);
 
   const artworkSpace = Math.max(
@@ -77,10 +79,12 @@ export default function MyLocker() {
   const liveReceipt = digital.presentation;
   const booking = isLive ? (liveReceipt ? receiptBooking(liveReceipt.value) : undefined)
     : bookings.find((b) => b.id === id);
-  const { wall: now, monotonic } = useHoldClock();
+  const [clock, setClock] = useState(() => ({ wall: Date.now(), monotonic: performance.now() }));
+  const tick = () => setClock({ wall: Date.now(), monotonic: performance.now() });
   const [simulatedId, setSimulatedId] = useState("");
   const [confirmId, setConfirmId] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [gestureCancelled, setGestureCancelled] = useState(false);
 
   const simulateUnlock = useCallback(() => {
     const current = Date.now();
@@ -98,23 +102,40 @@ export default function MyLocker() {
     }
   }, [booking, mode, ready, error, isLive]);
 
-  const requestConfirmation = useCallback(() => {
+  function requestConfirmation() {
     if (booking) setConfirmId(booking.id);
-  }, [booking]);
+  }
 
-  const [expiryTick, setExpiryTick] = useState(0);
   const keyState = digital.state;
   useEffect(() => {
     if (!keyState?.access) return;
     const { access, observedAt } = keyState;
     const now = performance.now();
-    const timers = [access.door?.expiresAt, access.authorizationValidUntil]
+    const timers = [access.door?.expiresAt, access.output?.expiresAt, access.authorizationValidUntil]
       .map(until => observedAt + remainingBound(access, until) - now)
-      .map(delay => setTimeout(() => setExpiryTick(performance.now()), Math.max(0, Math.ceil(delay))));
+      .map(delay => setTimeout(tick, Math.max(0, Math.ceil(delay))));
     return () => timers.forEach(clearTimeout);
   }, [keyState]);
+  const bookingStart = booking?.start;
+  const bookingHours = booking?.hours;
+  useEffect(() => {
+    if (bookingStart === undefined || bookingHours === undefined) return;
+    const now = liveReceipt ? serverTime(liveReceipt.value, liveReceipt.observedAt, performance.now()) : Date.now();
+    const timers = [bookingStart, bookingStart + bookingHours * hour]
+      .filter(at => at > now)
+      .map(at => setTimeout(tick, Math.min(2147483647, at - now)));
+    return () => timers.forEach(clearTimeout);
+  }, [bookingStart, bookingHours, liveReceipt]);
   // Include the render time when a response lands after its server deadline.
-  const accessClock = Math.max(expiryTick, monotonic, keyState?.verifiedAt ?? 0);
+  const accessClock = Math.max(clock.monotonic, keyState?.verifiedAt ?? 0);
+  const traceCommand = keyState?.command ?? keyState?.access?.commands[0];
+  const traceId = traceCommand?.commandId;
+  const traceStatus = traceCommand?.status;
+  useEffect(() => {
+    if (process.env.EXPO_PUBLIC_UNLOCK_TIMING === "1" && traceId)
+      console.info("LockerReserve command feedback", { commandId: traceId, status: traceStatus,
+        feedbackAt: performance.now() });
+  }, [traceId, traceStatus]);
 
   if (!booking || (!isLive && (!ready || error))) {
     return (
@@ -131,8 +152,8 @@ export default function MyLocker() {
     );
   }
 
-  const referenceNow = liveReceipt ? serverTime(liveReceipt.value, liveReceipt.observedAt, monotonic) : now;
-  const status = liveReceipt ? liveReservationStatus(liveReceipt.value, referenceNow) : reservationStatus(booking, now);
+  const referenceNow = liveReceipt ? serverTime(liveReceipt.value, liveReceipt.observedAt, Math.max(accessClock, liveReceipt.observedAt)) : clock.wall;
+  const status = liveReceipt ? liveReservationStatus(liveReceipt.value, referenceNow) : reservationStatus(booking, clock.wall);
   const end = booking.start + booking.hours * hour;
 
   const access = digital.state?.access;
@@ -144,28 +165,6 @@ export default function MyLocker() {
     !receiving && canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", digital.state.reservation,
       access, digital.state.observedAt, accessClock));
   const enabled = isLive ? liveEnabled : status === "active" && mode === "demo";
-
-  const remaining = Math.max(0, end - referenceNow);
-  const progress = status === "active"
-    ? Math.min(1, remaining / (booking.hours * hour))
-    : 0;
-
-  const circumference = 2 * Math.PI * 94;
-
-  const timerLabel = status === "upcoming"
-    ? "Access starts in"
-    : status === "active"
-      ? "Time remaining"
-      : "Reservation ended";
-
-  const timerValue = countdown(
-    status === "upcoming"
-      ? booking.start - referenceNow
-      : status === "active"
-        ? remaining
-        : 0
-  );
-
 
   const demoFooter = (
     <>
@@ -230,29 +229,40 @@ export default function MyLocker() {
     FAILED: "Unlock request failed",
     EXPIRED: "Unlock request expired",
   };
-  const accessLabel = digital.sending ? "Checking unlock request…"
-    : status === "upcoming" ? "Access opens at your reservation start"
+  const outputActive = access?.output?.state === "ACTIVE" && elapsed < remainingBound(access, access.output.expiresAt);
+  const accessLabel = digital.sending ? "Sending unlock request…"
+    : status === "upcoming" ? "Access opens at reservation start"
     : status !== "active" ? "Reservation is not eligible for access"
-    : access?.code === "COOLDOWN" && access.retryAt
-      ? `Try after ${timeLabel(Date.parse(access.retryAt))}`
-      : receiving ? "Checking previous unlock request"
-      : "Locker access is unavailable";
+    : access?.code === "COOLDOWN" ? "Locker cooling down"
+    : receiving ? "Checking unlock outcome"
+    : door === "OPEN" ? "Close the locker door"
+    : door === "UNKNOWN" ? "Door status unverified"
+    : "Locker access is unavailable";
 
   const liveFooter = <>
-    {liveEnabled ? <>
-      <UnlockSlider key={booking.id} onComplete={() => void digital.unlock()}
-        onDragChange={setDragging} onAccessibleRequest={requestConfirmation} />
-      {confirmId === booking.id && <View style={s.card}>
-        <Copy>Request locker access?</Copy>
-        <Button label="Confirm unlock" onPress={() => { setConfirmId(""); void digital.unlock(); }} />
-        <Button secondary label="Cancel" onPress={() => setConfirmId("")} />
-      </View>}
-    </> : <DisabledUnlock label={accessLabel} />}
-    {!!command && <Copy>{commandLabel[command.status] ?? "Checking command status"}</Copy>}
-    {door !== "UNKNOWN" && access?.door?.observedAt
-      ? <Copy>Door observed {door.toLowerCase()} at {timeLabel(Date.parse(access.door.observedAt))}</Copy>
-      : <Copy>Door state unknown</Copy>}
-    {!!digital.message && <Copy>{digital.message}</Copy>}
+    <UnlockSlider key={booking.id} enabled={liveEnabled} busy={digital.sending}
+      label={liveEnabled ? "Slide to unlock" : accessLabel}
+      onComplete={at => { setGestureCancelled(false); void digital.unlock(at); }}
+      onDragChange={dragging => { setDragging(dragging); if (dragging) setGestureCancelled(false); }}
+      onInvalidated={() => { setGestureCancelled(true); setConfirmId(""); }}
+      onAccessibleRequest={requestConfirmation} />
+    {liveEnabled && confirmId === booking.id && <View style={s.card}>
+      <Copy>Request locker access?</Copy>
+      <Button label="Confirm unlock" onPress={() => { setConfirmId(""); setGestureCancelled(false); void digital.unlock(); }} />
+      <Button secondary label="Cancel" onPress={() => setConfirmId("")} />
+    </View>}
+    <View style={{ height: 58 * Math.max(1, fontScale) }}>
+      <Text numberOfLines={2} style={{ color: c.sub, fontSize: 13 }} accessibilityLiveRegion="polite">
+        {digital.message || (gestureCancelled ? "Slide canceled because locker access changed." :
+          outputActive ? "Output observed active" :
+          command ? commandLabel[command.status] ?? "Checking command status" : "")}
+      </Text>
+      {access?.retryAt && digital.state
+        ? <RetryCountdown access={access} receivedAt={digital.state.accessReceivedAt} />
+        : <Text numberOfLines={1} style={{ color: c.sub, fontSize: 13 }}>
+          {door === "UNKNOWN" ? "Door state unknown" : `Door observed ${door.toLowerCase()}`}
+        </Text>}
+    </View>
   </>;
 
   return (
@@ -292,7 +302,6 @@ export default function MyLocker() {
           />
         </Pressable>}
       </View>
-      {isLive && digital.refreshing && <Copy>Refreshing reservation and locker access…</Copy>}
       {!isLive && !!saved.error && <Copy>{saved.error}</Copy>}
 
       <View style={{
@@ -358,6 +367,64 @@ export default function MyLocker() {
         </Text>
       </View>
 
+      <ReservationCountdown ringSize={ringSize} start={booking.start} hours={booking.hours}
+        status={status} receipt={liveReceipt} />
+
+      <View style={{
+        backgroundColor: c.rose,
+        borderRadius: 20,
+        padding: 12,
+        alignItems: "center",
+        gap: 4,
+      }}>
+        <Text style={{
+          color: c.ink,
+          fontWeight: "500",
+          textAlign: "center",
+        }}>
+          {dateLabel(booking.start)}
+          {" · "}
+          {timeLabel(booking.start)} – {timeLabel(end)}
+          {new Date(booking.start).toDateString() !==
+            new Date(end).toDateString()
+              ? " (next day)" : ""}
+        </Text>
+      </View>
+
+    </Page>
+  );
+}
+
+
+const ReservationCountdown = memo(function ReservationCountdown({ ringSize, start, hours, status, receipt }: {
+  ringSize: number; start: number; hours: number; status: string; receipt?: Sample;
+}) {
+  const { wall, monotonic } = useHoldClock();
+  const referenceNow = receipt ? serverTime(receipt.value, receipt.observedAt, monotonic) : wall;
+  const end = start + hours * hour;
+  const remaining = Math.max(0, end - referenceNow);
+  const progress = status === "active"
+    ? Math.min(1, remaining / (hours * hour))
+    : 0;
+
+  const circumference = 2 * Math.PI * 94;
+
+  const timerLabel = status === "upcoming"
+    ? "Access starts in"
+    : status === "active"
+      ? "Time remaining"
+      : "Reservation ended";
+
+  const timerValue = countdown(
+    status === "upcoming"
+      ? start - referenceNow
+      : status === "active"
+        ? remaining
+        : 0
+  );
+
+
+  return (
       <View style={{
         alignSelf: "center",
         width: ringSize,
@@ -415,27 +482,15 @@ export default function MyLocker() {
         </Text>
       </View>
 
-      <View style={{
-        backgroundColor: c.rose,
-        borderRadius: 20,
-        padding: 12,
-        alignItems: "center",
-        gap: 4,
-      }}>
-        <Text style={{
-          color: c.ink,
-          fontWeight: "500",
-          textAlign: "center",
-        }}>
-          {dateLabel(booking.start)}
-          {" · "}
-          {timeLabel(booking.start)} – {timeLabel(end)}
-          {new Date(booking.start).toDateString() !==
-            new Date(end).toDateString()
-              ? " (next day)" : ""}
-        </Text>
-      </View>
-
-    </Page>
   );
-}
+});
+
+const RetryCountdown = memo(function RetryCountdown({ access, receivedAt }: {
+  access: Readiness; receivedAt: number;
+}) {
+  const { monotonic } = useHoldClock();
+  const delay = retryDelay(access, receivedAt, monotonic);
+  return <Text numberOfLines={1} style={{ color: c.sub, fontSize: 13 }}>
+    {delay > 0 ? `Try again in ${Math.ceil(delay / 1000)}s` : "Checking retry eligibility…"}
+  </Text>;
+});

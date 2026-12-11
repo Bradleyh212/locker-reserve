@@ -72,7 +72,8 @@ it('reads authoritative availability for both free and taken lockers without Red
 
 it('negotiates version 2 even for empty inventory and preserves the legacy array', async () => {
   const checkAvailability = jest.fn().mockResolvedValue([]);
-  const controller = new PublicLockersController({ checkAvailability } as unknown as LockersService);
+  const controller = new PublicLockersController({ checkAvailability } as unknown as LockersService,
+    { prototype: jest.fn() } as never, { limitAccess: jest.fn() } as never);
   const query = { startTime: '2030-01-01T10:00:00Z', endTime: '2030-01-01T11:00:00Z' };
   const req = { secure: true } as Request;
   await expect(controller.checkAvailability(query, req, 'application/vnd.lockerreserve.availability.v2+json'))

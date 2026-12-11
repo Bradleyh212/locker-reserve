@@ -33,9 +33,46 @@ Choose **Settings → Connected API → Discover**. Only the device network used
 | GET /public/lockers/availability | Sends ISO startTime and endTime. Negotiates v2, then uses the inventory the server authorizes. Searches by building or locker code. Supports disconnected, timeout, empty and access-denied states. |
 | POST /public/reservations/hold; GET /public/reservations/recovery and /:id; POST /:id/cancel | The native app writes the ownership proof and creation UUID to SecureStore before creating a hold. Recovery preserves the original expiry. |
 | POST /public/payments/create-intent | The native checkout footer opens Stripe PaymentSheet on staging with a test publishable key. An authenticated reservation read establishes payment status. |
-| GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. Staging submission requires an eligible paid reservation and an explicitly supervised API pilot for the enrolled physical locker. Standard staging stays read-only. |
+| GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. Staging submission requires an eligible paid reservation and an enabled owner policy or an explicitly supervised pilot for the enrolled physical locker. |
 
 The app keeps live receipts in SecureStore and retrieves their server state individually. It keeps demo reservations in AsyncStorage.
+
+## Standalone iPhone Release build
+
+Use a fresh checkout, Node 24.22.2, npm 11.19.1, Xcode 27.2 and CocoaPods 1.17.0. Use the same Xcode and CocoaPods versions on repeat builds. The native build requires access to the CocoaPods CDN and the pinned React Native/Hermes artifacts. If Hermes builds from source, install CMake as well.
+
+Set these values in the ignored `services/mobile/.env.local` after the dedicated HTTPS host passes operator review. Use the existing staging Stripe **test publishable** key from the matching Stripe account. Enter the enrollment credential in the app after installation.
+
+```dotenv
+EXPO_PUBLIC_API_BASE_URL=https://mobile.lockerreserve.com
+EXPO_PUBLIC_TEST_LOCKER_ID=518cf2f3-c0db-46b0-8138-f579f76aac3c
+EXPO_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_REPLACE_WITH_STAGING_TEST_KEY
+```
+
+```sh
+cd services/mobile
+npm ci
+npx --no-install expo prebuild --platform ios --no-install
+(cd ios && pod install --repo-update)
+open ios/LockerReserve.xcworkspace
+```
+
+1. In Xcode sign in to the Apple Account. Select target **LockerReserve → Signing & Capabilities**, enable **Automatically manage signing**, and select the team authorized for `com.desmornes.lockerreserve`. Keep the same team and bundle ID across upgrades to retain Keychain access. Register and pair the iPhone, trust the computer and enable **Developer Mode** as prompted.
+2. In **Product → Scheme → Edit Scheme → Run**, set **Build Configuration** to **Release**. Select the physical iPhone and run once from Xcode to install the app. For a command-line build after signing is configured, run:
+
+   ```sh
+   xcodebuild -workspace ios/LockerReserve.xcworkspace -scheme LockerReserve \
+     -configuration Release -destination 'generic/platform=iOS' \
+     -derivedDataPath .expo/release -allowProvisioningUpdates build
+   find .expo/release/Build/Products/Release-iphoneos -name main.jsbundle
+   ```
+
+   The generated React Native bundle phase embeds the JavaScript and assets in Release. Keep the resolved `Podfile.lock`, tool versions and public build settings with the release record. On a clean reproduction, restore the saved lock after prebuild and run `pod install --deployment`.
+3. Quit all Metro processes, unplug the Mac and relaunch the app. Verify trusted HTTPS on Wi-Fi and cellular, owner sign-in and restart restoration, L-001 in Map and List, Stripe PaymentSheet and pre-existing reservation recovery. Test a connection outage and a revoked owner session. Use the [physical acceptance checklist](../../docs/testing/persistent-owner-access.md#physical-acceptance-checklist) before any physical trial.
+4. With a Personal Team, the personal-device provisioning profile expires after seven days. Rebuild and reinstall on the same team and bundle ID to renew it. For a paid Developer Program team, use a development or Ad Hoc profile for the registered iPhone and renew according to the installed profile's expiration, or distribute through TestFlight, where a build lasts up to 90 days. App signing expiry and the owner's 30-day server session are separate.
+   [Expo release build guide](https://docs.expo.dev/guides/local-app-production/) · [Apple account and Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account/) · [Ad Hoc profiles](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/) · [TestFlight](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)
+
+Owner access restores from device-only Keychain when it can contact the server. After the absolute session expiry or remote revocation, enter the enrolled credential again if the account remains enabled. Reservation receipts retain the same storage namespace when moving from the old staging URL to the dedicated HTTPS host.
 
 ## Native test payments on iPhone
 
@@ -79,4 +116,4 @@ The browser suite starts its own loopback Expo server on port 8193, intercepts c
 The campus photo is extracted from the existing repository Figma prototype, and the map is an illustrative schematic. Confirm distribution rights for the photo before a public release. Native Stripe test-mode acceptance, isolated simulator unlock acceptance and store signing remain pending.
 
 
-In a development build, opening My Locker records first artwork load, owned receipt and completed access checks in milliseconds. Only phase names and durations are logged. Compare a cold deep link against navigation from a verified reservation card. Check the refresh label, anchored countdown and disabled control while a lookup is pending.
+In a development build, opening My Locker records first artwork load, owned receipt and completed access checks in milliseconds. Only phase names and durations are logged. Compare a cold deep link against navigation from a verified reservation card. Check stable content during routine refresh, the anchored countdown and the disabled control when access cannot be verified.

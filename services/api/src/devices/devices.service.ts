@@ -6,7 +6,8 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { customerPulseAllowed } from '../customer/access-policy';
+import { customerPulseAllowed, physicalPilotLockerId } from '../customer/access-policy';
+import { lockOwnerAccess, ownerActuationConfigured, type OwnerAccess } from '../owner/owner-policy';
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import {
@@ -21,18 +22,27 @@ export const HARD_MAX_PULSE_MS = 5000;
 export const ONLINE_MS = 15000;
 export const COMMAND_TTL_MS = 10000;
 export const COOLDOWN_MS = 30000;
+type CustomerPulse = {
+  lockerId: string;
+  endTime: Date;
+  reservationId: string;
+  owner?: OwnerAccess;
+};
 export type OutputObservationStatus = 'applied' | 'historical' | 'duplicate' | 'rejected';
 const outcomes = ['OUTPUT_PULSE_COMPLETED', 'REJECTED', 'FAILED', 'UNKNOWN'];
 
 function cooldownEnd(
   command: { issuedAt: Date; completedAt?: Date | null },
   administrator: boolean,
+  optInCustomerCooldown: boolean,
 ) {
   const configured = process.env.ADMIN_UNLOCK_COOLDOWN_MS;
   if (administrator && configured !== undefined) {
     const duration = configured === '5000' ? 5000 : COOLDOWN_MS;
     return (command.completedAt ?? command.issuedAt).getTime() + duration;
   }
+  if (optInCustomerCooldown && process.env.CUSTOMER_UNLOCK_COOLDOWN_MS === '5000' && command.completedAt)
+    return command.completedAt.getTime() + 5000;
   if (
     process.env.NODE_ENV !== 'production' &&
     process.env.DEVICE_BENCH_SHORT_COOLDOWN === '1' &&
@@ -109,7 +119,7 @@ export class DevicesService {
       const review = d.commandReconciliations[0];
       const waitingForHeartbeat =
         !!review && (!d.lastSeen || d.lastSeen <= review.acknowledgedAt);
-      const cooldownUntil = latest ? cooldownEnd(latest, true) : 0;
+      const cooldownUntil = latest ? cooldownEnd(latest, true, false) : 0;
       const blockedReason = !d.enabled
         ? 'Device disabled'
         : !d.locker.isActive
@@ -282,7 +292,7 @@ export class DevicesService {
       return { commandId: c.id, status: 'QUEUED', expiresAt: c.expiresAt };
     });
   }
-  private async pilotMaintenanceClear(tx: Prisma.TransactionClient) {
+  private async customerMaintenanceClear(tx: Prisma.TransactionClient) {
     const [state] = await tx.$queryRaw<{ clear: boolean }[]>`
       SELECT NOT EXISTS (SELECT FROM "OtaWindowRequest" WHERE status IN ('QUEUED','APPLYING'))
          AND NOT EXISTS (SELECT FROM "FirmwareUpdate" WHERE result='UNKNOWN' OR
@@ -294,7 +304,7 @@ export class DevicesService {
     tx: Prisma.TransactionClient,
     id: string,
     b: { pulseMs: number; reason: string },
-    scope?: { lockerId: string; endTime: Date; reservationId: string },
+    scope?: CustomerPulse,
   ) {
     // Disabled by default. Operator must validate hardware and configure the same ceiling on ESP32.
     const limit = Number(process.env.DEVICE_MAX_PULSE_MS ?? 0);
@@ -326,15 +336,20 @@ export class DevicesService {
       },
     });
     if (!d) throw new NotFoundException();
+    const owner = scope?.owner;
+    const ownerPulse = owner && d.lockerId === physicalPilotLockerId &&
+      b.pulseMs === HARD_MAX_PULSE_MS && ownerActuationConfigured()
+      ? await lockOwnerAccess(tx, owner.sessionId, owner.policyVersion) : undefined;
     if (
       !d.enabled ||
-      (scope && (d.lockerId !== scope.lockerId || !customerPulseAllowed(d.lockerId, b.pulseMs))) ||
+      (scope && (d.lockerId !== scope.lockerId ||
+        (owner ? !ownerPulse : !customerPulseAllowed(d.lockerId, b.pulseMs)))) ||
       !d.locker.isActive ||
       !d.actuationEnabled ||
       b.pulseMs > d.maxPulseMs
     )
       throw new ForbiddenException('Device is not armed or locker is inactive');
-    if (scope && b.pulseMs === HARD_MAX_PULSE_MS && !(await this.pilotMaintenanceClear(tx)))
+    if (scope && b.pulseMs === HARD_MAX_PULSE_MS && !(await this.customerMaintenanceClear(tx)))
       throw new ConflictException('OTA maintenance requires customer access to remain disabled');
     if (
       (scope && b.pulseMs === HARD_MAX_PULSE_MS && (!isFresh(d.doorObservedAt) || !isFresh(d.outputObservedAt))) ||
@@ -378,7 +393,7 @@ export class DevicesService {
     }
 
     const issuedAt = new Date();
-    const retryAt = recent ? cooldownEnd(recent, !scope) : 0;
+    const retryAt = recent ? cooldownEnd(recent, !scope, !!scope && b.pulseMs === HARD_MAX_PULSE_MS) : 0;
     if (issuedAt.getTime() < retryAt)
       throw new ConflictException({
         code: 'COOLDOWN',
@@ -388,7 +403,8 @@ export class DevicesService {
     const deadline = Math.min(
       issuedAt.getTime() + COMMAND_TTL_MS,
       scope ? scope.endTime.getTime() - b.pulseMs : Infinity,
-      scope && b.pulseMs === HARD_MAX_PULSE_MS ? Number(process.env.CUSTOMER_PILOT_UNTIL_MS) - b.pulseMs : Infinity,
+      ownerPulse ? ownerPulse.accessExpiresAt.getTime() - b.pulseMs :
+        scope && b.pulseMs === HARD_MAX_PULSE_MS ? Number(process.env.CUSTOMER_PILOT_UNTIL_MS) - b.pulseMs : Infinity,
     );
     if (deadline <= issuedAt.getTime())
       throw new ConflictException('Insufficient time remaining for this pulse');
@@ -399,15 +415,10 @@ export class DevicesService {
     id: string,
     b: { pulseMs: number; reason: string },
     actor: string,
-    scope?: {
-      lockerId: string;
-      endTime: Date;
-      reservationId: string;
-      requestKey: string;
-    },
+    scope?: CustomerPulse & { requestKey: string },
   ) {
     const { lockerId, issuedAt, deadline } = await this.checkPulse(tx, id, b, scope);
-    if (scope && !customerPulseAllowed(lockerId, b.pulseMs))
+    if (scope && !scope.owner && !customerPulseAllowed(lockerId, b.pulseMs))
       throw new ForbiddenException('Customer access is unavailable');
     return tx.deviceCommand.create({
       data: {
@@ -421,6 +432,7 @@ export class DevicesService {
         ...(scope && {
           reservationId: scope.reservationId,
           requestKey: scope.requestKey,
+          ...(scope.owner && { ownerSessionId: scope.owner.sessionId, ownerPolicyVersion: scope.owner.policyVersion }),
         }),
       },
     });
@@ -494,9 +506,15 @@ export class DevicesService {
       if (c.reservationId) {
         // One final MVCC snapshot; never acquire reservation locks after the device lock.
         const now = Date.now();
-        if (!customerPulseAllowed(c.lockerId, c.pulseMs, now))
-          return null;
-        if (c.pulseMs === HARD_MAX_PULSE_MS && !(await this.pilotMaintenanceClear(tx))) return null;
+        const owner = c.ownerSessionId
+          ? c.ownerPolicyVersion !== null && c.lockerId === physicalPilotLockerId &&
+            c.pulseMs === HARD_MAX_PULSE_MS && ownerActuationConfigured() &&
+            await lockOwnerAccess(tx, c.ownerSessionId, c.ownerPolicyVersion)
+          : undefined;
+        if (c.ownerSessionId
+          ? !owner || owner.accessExpiresAt.getTime() <= now + c.pulseMs
+          : !customerPulseAllowed(c.lockerId, c.pulseMs, now)) return null;
+        if (c.pulseMs === HARD_MAX_PULSE_MS && !(await this.customerMaintenanceClear(tx))) return null;
         const authorized = await tx.deviceCommand.count({
           where: {
             id: c.id,
@@ -545,7 +563,10 @@ export class DevicesService {
             },
           },
         });
-        if (!authorized || !customerPulseAllowed(c.lockerId, c.pulseMs) || Date.now() >= c.expiresAt.getTime()) return null;
+        const finalNow = Date.now();
+        if (!authorized || finalNow >= c.expiresAt.getTime() || (owner
+          ? owner.accessExpiresAt.getTime() <= finalNow + c.pulseMs
+          : !customerPulseAllowed(c.lockerId, c.pulseMs, finalNow))) return null;
       }
       if (!c.deliveredAt) {
         await tx.deviceCommand.update({

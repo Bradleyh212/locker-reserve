@@ -1,4 +1,4 @@
-import { localBase, physicalId, stagingBase, uuid } from "./live-hold-contract.ts";
+import { localBase, physicalId, trustedRemote, uuid } from "./live-hold-contract.ts";
 import { liveReservationStatus } from "./live-checkout-state.ts";
 import type { Sample } from "./live-payment.ts";
 
@@ -8,6 +8,7 @@ export type Readiness = {
   authorizationValidUntil?: string | null;
   unlockMode?: "PHYSICAL";
   retryAt?: string; commands: Command[];
+  output?: { state: "ACTIVE" | "INACTIVE"; expiresAt: string } | null;
   door: { state: string; observedAt: string | null; expiresAt?: string | null; fresh: boolean } | null;
 };
 
@@ -29,6 +30,7 @@ export function parseReadiness(input: unknown): Readiness {
       typeof r.paymentState !== "string" || !timestamp(r.serverNow) ||
       (r.authorizationValidUntil != null && !timestamp(r.authorizationValidUntil)) ||
       (r.retryAt !== undefined && !timestamp(r.retryAt)) || !Array.isArray(r.commands) || r.commands.length > 10 ||
+      (r.output != null && (!["ACTIVE", "INACTIVE"].includes(r.output.state) || !timestamp(r.output.expiresAt))) ||
       (r.door !== null && (!r.door || !["OPEN", "CLOSED", "UNKNOWN"].includes(r.door.state) ||
         typeof r.door.fresh !== "boolean" || (r.door.observedAt !== null && !timestamp(r.door.observedAt)) ||
         (r.door.expiresAt != null && !timestamp(r.door.expiresAt)))))
@@ -51,7 +53,7 @@ export function canUnlock(
 ) {
   const elapsed = Math.max(0, current - observedAt);
   const origin = base.replace(/\/$/, "");
-  const enabled = origin === localBase || (origin === stagingBase && sample.value.lockerId === physicalId && access.unlockMode === "PHYSICAL");
+  const enabled = origin === localBase || (trustedRemote(origin) && sample.value.lockerId === physicalId && access.unlockMode === "PHYSICAL");
   return enabled && access.available && access.code === "READY" &&
     elapsed < remainingBound(access, access.authorizationValidUntil) &&
     access.paymentState === "SUCCEEDED" && freshDoor(access, elapsed) === "CLOSED" &&
@@ -70,4 +72,10 @@ export async function requestOnce(
   const key = savedKey && !previous ? savedKey : await persist();
   if (!allowed()) return null;
   return post(key);
+}
+
+// Data returned by the server, anchored to a monotonic local clock. Eligibility
+// still requires a fresh READY response after this display reaches zero.
+export function retryDelay(r: Readiness, receivedAt: number, current: number) {
+  return Math.max(0, receivedAt + remainingBound(r, r.retryAt) - current);
 }

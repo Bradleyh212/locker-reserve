@@ -674,6 +674,8 @@ void poll() {
     return;
   }
 
+  timeval activationClock{};
+  gettimeofday(&activationClock, nullptr);
   auto r =
     actuator->requestPulse(
       pulse,
@@ -704,9 +706,8 @@ void poll() {
 #if DEVICE_WSS_ENABLED
   locker::live::outputChanged(true);
 #endif
-  Serial.println(
-    "Output pulse started"
-  );
+  Serial.printf("Output pulse started command=%s at_ms=%lld\n", id.c_str(),
+    static_cast<long long>(activationClock.tv_sec) * 1000 + activationClock.tv_usec / 1000);
 }
 
 

@@ -21,7 +21,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
-COPY scripts/runtime-config.cjs ./scripts/runtime-config.cjs
+COPY scripts/runtime-config.cjs scripts/owner-access.cjs ./scripts/
 USER node
 EXPOSE 3001
 ENTRYPOINT ["node", "scripts/runtime-config.cjs"]

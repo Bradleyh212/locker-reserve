@@ -6,6 +6,7 @@ import {
   Header,
   Headers,
   HttpCode,
+  Logger,
   Param,
   Post,
   Req,
@@ -63,6 +64,7 @@ export class AdminDevicesController {
 
 @Controller('v1/device')
 export class DeviceController {
+  private readonly logger = new Logger(DeviceController.name);
   constructor(private readonly service: DevicesService) {}
   @Post('heartbeat')
   @HttpCode(200)
@@ -76,8 +78,11 @@ export class DeviceController {
   }
   @Get('commands/next')
   async next(@Headers('authorization') auth: string, @Res() res: Response) {
+    const receivedAt = Date.now();
     const d = await this.service.authenticate(auth);
     const c = await this.service.next(d.id);
+    if (c) this.logger.log({ event: 'device_command_response', commandId: c.commandId,
+      receivedAt: new Date(receivedAt).toISOString(), respondingAt: new Date().toISOString() });
     res.setHeader('Cache-Control', 'no-store');
     return c ? res.json(c) : res.status(204).send();
   }

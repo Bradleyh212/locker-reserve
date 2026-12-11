@@ -23,7 +23,7 @@ run('exec','-T','db','createdb','-U','locker','staging_upgrade_fixture')
 source = root/'services/api/prisma'
 new_migration = '20261116000000_customer_command_access'
 migrations = sorted(p for p in (source/'migrations').iterdir() if p.is_dir())
-if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window', '20261204000000_heartbeat_observation_time', '20261205000000_firmware_hint', '20261205010000_output_observation', '20261205020000_firmware_input_digest', '20261210000000_locker_map_locations', '20261211000000_locker_display_name', '20261212000000_observation_source_clocks']:
+if [m.name for m in migrations[6:]] != [new_migration, '20261126000000_firmware_ota', '20261201000000_device_wake', '20261201010000_admin_events', '20261202000000_ota_window', '20261204000000_heartbeat_observation_time', '20261205000000_firmware_hint', '20261205010000_output_observation', '20261205020000_firmware_input_digest', '20261210000000_locker_map_locations', '20261211000000_locker_display_name', '20261212000000_observation_source_clocks', '20261213000000_owner_access']:
     raise SystemExit('Review migration fixture baseline for changed history')
 with tempfile.TemporaryDirectory(prefix='staging-migrations-') as directory:
     target = Path(directory)
@@ -52,7 +52,7 @@ INSERT INTO "CustomerReservationAccess" ("reservationId","tokenHash","paymentInt
     snapshot = '''SELECT json_build_object(
 'association',(SELECT json_build_array(id,"lockerId","tokenHash") FROM "LockerDevice" WHERE id='upgrade-fixture'),
 'reservation',(SELECT to_jsonb(r) FROM "Reservation" r WHERE id='upgrade-paid'),
-'command',(SELECT to_jsonb(c)-'reservationId'-'requestKey' FROM "DeviceCommand" c WHERE id='upgrade-unknown'),
+'command',(SELECT to_jsonb(c)-'reservationId'-'requestKey'-'ownerSessionId'-'ownerPolicyVersion' FROM "DeviceCommand" c WHERE id='upgrade-unknown'),
 'review',(SELECT to_jsonb(r) FROM "DeviceCommandReconciliation" r WHERE "commandId"='upgrade-unknown'),
 'event',(SELECT to_jsonb(e) FROM "DeviceEvent" e WHERE id='upgrade-event'),
 'health',(SELECT to_jsonb(h) FROM "DeviceHealth" h WHERE "deviceId"='upgrade-fixture'),
@@ -64,7 +64,7 @@ INSERT INTO "CustomerReservationAccess" ("reservationId","tokenHash","paymentInt
                 "expiresAt",result,"reservationId","requestKey") VALUES ('customer-history','upgrade-fixture',
                 '518cf2f3-c0db-46b0-8138-f579f76aac3c','fixture','Simulated receipt',5000,now(),
                 'OUTPUT_PULSE_COMPLETED','upgrade-paid','bf5c5432-4c71-4b6a-bc15-0b05819966d7')""")
-            customer_history = sql("""SELECT to_jsonb(c) FROM "DeviceCommand" c WHERE id='customer-history'""")
+            customer_history = sql("""SELECT to_jsonb(c)-'ownerSessionId'-'ownerPolicyVersion' FROM "DeviceCommand" c WHERE id='customer-history'""")
         if migration.name == '20261211000000_locker_display_name':
             sql("""INSERT INTO "Locker" (id,code,location,"updatedAt",latitude,longitude)
                 VALUES ('private-map','PRIVATE-FIXTURE','Simulated',now(),45.0,-75.0)""")
@@ -72,7 +72,7 @@ INSERT INTO "CustomerReservationAccess" ("reservationId","tokenHash","paymentInt
         migrate()
         if json.loads(sql(snapshot)) != before:
             raise SystemExit('Incremental migration changed fixture history')
-    if sql("""SELECT to_jsonb(c) FROM "DeviceCommand" c WHERE id='customer-history'""") != customer_history:
+    if sql("""SELECT to_jsonb(c)-'ownerSessionId'-'ownerPolicyVersion' FROM "DeviceCommand" c WHERE id='customer-history'""") != customer_history:
         raise SystemExit('Customer command history or recovery UUID changed')
     if sql("""SELECT count(*) FROM "Locker" WHERE id='private-map' AND latitude=45 AND longitude=-75
               AND NOT "mapPublished" AND "displayName" IS NULL""") != '1':
@@ -86,6 +86,10 @@ INSERT INTO "CustomerReservationAccess" ("reservationId","tokenHash","paymentInt
         raise SystemExit('Existing device acquired an invented heartbeat timestamp')
     if sql('SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;') != str(len(migrations)):
         raise SystemExit('Unexpected migration history')
+    if sql('SELECT COUNT(*) FROM "OwnerAccount";') != '0' or sql('SELECT COUNT(*) FROM "OwnerSession";') != '0':
+        raise SystemExit('Migration provisions an unexpected owner or session')
+    if sql('SELECT COUNT(*) FROM "DeviceCommand" WHERE "ownerSessionId" IS NOT NULL OR "ownerPolicyVersion" IS NOT NULL;') != '0':
+        raise SystemExit('Migration changed existing command authorization')
     if sql('SELECT COUNT(*) FROM "DeviceCommand" WHERE "reservationId" IS NULL AND "requestKey" IS NULL;') != '1':
         raise SystemExit('Unexpected association for old administrator command')
     run('exec','-T','db','createdb','-U','locker','staging_fresh_fixture')

@@ -2,6 +2,13 @@
 # Run independent PR #38 checks even when an earlier suite fails.
 set -u
 umask 077
+use_installed=0
+case "${1:-}" in
+  '') ;;
+  --use-installed) use_installed=1; shift ;;
+  *) printf '%s\n' 'Usage: sh scripts/test-pr38-mac.sh [--use-installed]' >&2; exit 2 ;;
+esac
+[ "$#" -eq 0 ] || exit 2
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)" || exit 1
 
 mkdir -p .local-dev || exit 1
@@ -41,6 +48,22 @@ package() (
   cd "services/$folder" || exit 1
   "$@"
 )
+
+install_package() {
+  if [ "$use_installed" -eq 1 ]; then
+    test -d "services/$1/node_modules"
+  else
+    package "$1" npm ci
+  fi
+}
+
+install_chromium() {
+  if [ "$use_installed" -eq 1 ]; then
+    package "$1" node -e 'const fs=require("node:fs");const pw=require("playwright");fs.accessSync(pw.chromium.executablePath(),fs.constants.X_OK)'
+  else
+    package "$1" npx --no-install playwright install chromium
+  fi
+}
 
 local_docker() (
   set -e
@@ -103,7 +126,7 @@ run supervisor python3 scripts/test-dev-supervisor.py
 run docker-local local_docker
 docker_status=$last_status
 
-run api-install package api npm ci
+run api-install install_package api
 api_install=$last_status
 api_client=1
 if [ "$api_install" -eq 0 ]; then
@@ -115,10 +138,12 @@ fi
 if [ "$api_client" -eq 0 ]; then
   run api-typecheck package api npx --no-install tsc --noEmit
   run api-unit api_fixture package api env RUN_DEVICE_DB_TESTS=0 RUN_REALTIME_BENCH=0 npm test -- --ci --runInBand \
-    --testPathIgnorePatterns='\.integration\.spec\.ts$' 'realtime-benchmark\.spec\.ts$'
+    --testPathIgnorePatterns='\.integration\.spec\.ts$' 'realtime-benchmark\.spec\.ts$' 'device-socket\.spec\.ts$' 'proxy-http\.spec\.ts$'
+  run api-network-unit package api npx --no-install jest --ci --runInBand --runTestsByPath src/devices/device-socket.spec.ts src/proxy-http.spec.ts
 else
   skip api-typecheck 'Prisma client prerequisite failed'
   skip api-unit 'Prisma client prerequisite failed'
+  skip api-network-unit 'Prisma client prerequisite failed'
 fi
 
 # Run the reservation project to completion before starting the separate API
@@ -175,12 +200,12 @@ if [ -n "$db_project" ]; then
   db_project=
 fi
 
-run mobile-install package mobile npm ci
+run mobile-install install_package mobile
 if [ "$last_status" -eq 0 ]; then
   run mobile-typecheck package mobile npm run typecheck
   run mobile-lint package mobile npm run lint
   run mobile-unit package mobile npm test
-  run mobile-chromium package mobile npx --no-install playwright install chromium
+  run mobile-chromium install_chromium mobile
   if [ "$last_status" -eq 0 ]; then
     run mobile-browser package mobile npm run test:e2e
   else
@@ -192,9 +217,9 @@ else
   done
 fi
 
-run web-install package web npm ci
+run web-install install_package web
 if [ "$last_status" -eq 0 ]; then
-  run web-chromium package web npx --no-install playwright install chromium
+  run web-chromium install_chromium web
   web_chromium=$last_status
   run web-build package web env NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:3001 \
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_ci_fixture npm run build

@@ -1,7 +1,12 @@
 // Keep ownership credentials out of URLs and logs.
 export const stagingBase = "https://staging.lockerreserve.com/api";
+export const mobileBase = "https://mobile.lockerreserve.com";
+export function trustedRemote(base: string) {
+  const origin = base.replace(/\/$/, "");
+  return origin === stagingBase || origin === mobileBase;
+}
 export function stagingCheckout(base: string, platform: string) {
-  return platform !== "web" && base.replace(/\/$/, "") === stagingBase;
+  return platform !== "web" && trustedRemote(base);
 }
 export const localBase = "https://localhost:3443";
 export const physicalId = "518cf2f3-c0db-46b0-8138-f579f76aac3c";
@@ -90,6 +95,13 @@ export function parseSnapshot(value: unknown, d: Draft): Snapshot {
       (s.locker.displayName != null && typeof s.locker.displayName !== "string"))) throw Error("Unexpected locker details");
   return s;
 }
+export class OwnedRequestError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`Request not confirmed (HTTP ${status})`);
+    this.status = status;
+  }
+}
 export class HoldRejected extends Error {
   constructor() { super("This locker is no longer available. Choose another time."); }
 }
@@ -106,13 +118,13 @@ export async function submitHold<T>(firstAttempt: boolean, create: () => Promise
 
 export async function ownedRequest<T>(
   base: string, draft: Draft, path: string, decode: (value: unknown) => T,
-  request: typeof fetch, options: { body?: object; key?: string; missing?: boolean; prototypeInvite?: string } = {},
+  request: typeof fetch, options: { body?: object; key?: string; missing?: boolean; prototypeInvite?: string; ownerToken?: string } = {},
 ) {
   const origin = base.replace(/\/$/, "");
-  if (origin !== stagingBase && origin !== localBase) throw Error("Trusted API configuration required");
+  if (!trustedRemote(origin) && origin !== localBase) throw Error("Trusted API configuration required");
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\"))
     throw Error("Invalid owned route");
-  if (origin === stagingBase && draft.terms.lockerId !== physicalId) throw Error("Invalid staging reservation");
+  if (trustedRemote(origin) && draft.terms.lockerId !== physicalId) throw Error("Invalid staging reservation");
   parseDraft(JSON.stringify(draft));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
@@ -120,8 +132,9 @@ export async function ownedRequest<T>(
     const response = await request(origin + path, {
       method: options.body === undefined ? "GET" : "POST",
       headers: {
-        Authorization: options.prototypeInvite && origin === stagingBase && path === "/public/reservations/hold"
-          ? `LockerPrototype ${draft.token}.${options.prototypeInvite}` : `Bearer ${draft.token}`,
+        Authorization: options.prototypeInvite && trustedRemote(origin) && path === "/public/reservations/hold"
+          ? `LockerPrototype ${draft.token}.${options.prototypeInvite}`
+          : options.ownerToken && trustedRemote(origin) ? `LockerOwner ${options.ownerToken}.${draft.token}` : `Bearer ${draft.token}`,
         "Content-Type": "application/json",
         ...(options.key ? { "Idempotency-Key": options.key } : {}),
       },
@@ -137,12 +150,12 @@ export async function ownedRequest<T>(
             : rejection.message === `Locker ${draft.terms.lockerId} not found`))
         throw new HoldRejected();
     }
-    if (!response.ok) throw Error(`Request not confirmed (HTTP ${response.status})`);
+    if (!response.ok) throw new OwnedRequestError(response.status);
     return decode(await response.json());
   } finally { clearTimeout(timer); }
 }
 
-export function holdRequest(base: string, draft: Draft, operation: "create" | "recover" | "cancel", id?: string, request = fetch, prototypeInvite?: string) {
+export function holdRequest(base: string, draft: Draft, operation: "create" | "recover" | "cancel", id?: string, request = fetch, prototypeInvite?: string, ownerToken?: string) {
   if (operation === "cancel" && (!id || !uuid.test(id))) throw Error("Invalid reservation");
   const route = operation === "create" ? "hold" : operation === "recover" ? "recovery" : `${id}/cancel`;
   return ownedRequest(base, draft, `/public/reservations/${route}`,
@@ -150,6 +163,7 @@ export function holdRequest(base: string, draft: Draft, operation: "create" | "r
       key: draft.key,
       missing: operation === "recover",
       prototypeInvite,
+      ownerToken: operation === "create" ? ownerToken : undefined,
       ...(operation === "create" ? { body: draft.terms } : operation === "cancel" ? { body: {} } : {}),
     });
 }

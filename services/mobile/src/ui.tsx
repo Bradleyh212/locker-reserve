@@ -173,7 +173,7 @@ export function ModeLabel() {
         borderRadius: 12,
       }}
     >
-      {mode === "demo" ? "Demo mode" : "Read-only API"}
+      {mode === "demo" ? "Demo mode" : "Connected API"}
     </Text>
   );
 }

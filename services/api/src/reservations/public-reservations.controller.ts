@@ -9,6 +9,8 @@ import {
   UseGuards,
   ValidationPipe,
 } from '@nestjs/common';
+import { ownerAuthorization } from '../owner/owner-policy';
+import { OwnerService } from '../owner/owner.service';
 import type { Request } from 'express';
 import { customerInventoryScope, prototypeBookingCredentials } from '../lockers/inventory-visibility';
 import { bearerHash, creationKey } from '../customer/access-policy';
@@ -23,6 +25,7 @@ export class PublicReservationsController {
   constructor(
     private readonly holds: ReservationsService,
     private readonly payments: PaymentsService,
+    private readonly mobileOwner: OwnerService,
   ) {}
   @Post('hold')
   async hold(
@@ -32,9 +35,12 @@ export class PublicReservationsController {
     @Headers('authorization') header?: string,
     @Headers('idempotency-key') key?: string,
   ) {
+    const session = ownerAuthorization(header);
     const { owner, invite } = prototypeBookingCredentials(header);
-    const hash = bearerHash(owner);
-    const r = await this.holds.createHold(dto, hash, creationKey(key), customerInventoryScope(req.secure, invite));
+    const hash = bearerHash(session?.receipt ?? owner);
+    const grant = req.secure ? await this.mobileOwner.prototype(session?.token) : undefined;
+    const r = await this.holds.createHold(dto, hash, creationKey(key),
+      grant ? 'prototype' : customerInventoryScope(req.secure, invite), grant);
     return this.payments.snapshot(r.id, hash);
   }
   @Get('recovery')
