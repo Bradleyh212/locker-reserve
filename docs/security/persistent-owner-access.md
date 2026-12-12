@@ -16,7 +16,7 @@
 
 ## Deployment and rollback
 
-- Before considering merge, get green hosted CI and run the [selective Mac verification](../testing/persistent-owner-access.md#selective-re-verification) with local Docker running. Complete fresh and incremental 20-migration, backup/restore, browser, staged route and device verification. Review full and production-only dependency audits before exposing the mobile routes.
+- Before considering merge, get green hosted CI and review the [Mac evidence](../testing/persistent-owner-access.md#mac-verification-at-820ef9f). Repeat affected checks if inputs change. Review full and production-only dependency audits before exposing the mobile routes.
 - For a separately approved rollout, follow the [protected-main manual deployment](../staging-cd.md#first-rollout-and-automatic-operation). Install the reviewed controller revision, verify the backup, and approve pending migrations `20261213000000_owner_access` then `20261214000000_owner_device_sessions` in the migration ledger. Confirm a fresh deployment has no enrolled owner. Set `CUSTOMER_UNLOCK_COOLDOWN_MS=5000` in `/etc/locker-staging/compose.env` to make the intended release value explicit. Keep `CUSTOMER_UNLOCK_PULSE_MS` at the standard zero; the L-001 owner grant supplies its own five-second pulse. Check signed webhook and ESP32 WSS along with the existing admin route.
 - Review the proxy change separately. Copy the active, approved Caddy file to a new root-managed path and append `infra/staging/Caddyfile.mobile-routes`. Pin the combined file via `STAGING_CADDYFILE` in `/etc/locker-staging/compose.env`. Validate the combined file in Caddy before recreating the Caddy service in the approved window. Bring up DNS and trusted TLS for the dedicated hostname under the verified ingress policy. Check the private admin deny paths and device route after switching. Keep owner access disabled while checking routing and installing the signed Release app. Close the temporary customer pilot and any supervised OTA window or pending work before enabling owner access.
 - To contain an issue, use `disable` for the owner policy, `revoke-all` for sessions, or `disable-account` if the primary credential may be compromised. With the physical supply disconnected, inspect outstanding commands. If needed, restore the prior reviewed Caddyfile and remove the dedicated host mapping. Use the protected CD controller rollback for the API/web pair. The additive migration and legacy wake notification are compatible with rollback and retain payments, receipt proofs and command history. Restore a database backup only through the existing approved recovery procedure.
@@ -73,15 +73,42 @@ Revocation stops future authorized delivery. A pulse already accepted by the har
 
 ## Dependency review
 
-| Mac audit log at `7c24b6e` | Result |
-| --- | --- |
-| `api-audit.log` | 26 entries, with 20 moderate, 5 high and 1 critical |
-| `api-audit-production.log` | 4 high entries |
-| `mobile-audit.log` and `mobile-audit-production.log` | 7 moderate entries each |
-| `web-audit.log` | 1 critical and 1 low entry |
-| `web-audit-production.log` | 0 entries. Carried forward because the production dependency graph is identical. |
+Mac `820ef9f` in `.local-dev/pr38-mac.l2hhRn`. npm counts affected package names, including parents. Production is a subset of full. The four failures cover ten distinct advisories, with two shared across API and mobile.
 
-Counts include packages that inherit advisory status through their dependency graph. The patched lockfiles passed cached `npm ci --offline --ignore-scripts`. Fresh audit counts require registry access.
+| Stage | Full | Production only |
+| --- | --- | --- |
+| API | 23 entries (4 high, 19 moderate) | 4 high |
+| Mobile | 7 moderate | 7 moderate |
+| Web | 0 | 0 carried from `pr38-mac.abtlRa` |
+
+No critical findings remain. The previous full API audit had 26 entries including one critical. Web had one critical and one low. All four remaining audit commands exited 1.
+
+### Exposure and disposition
+
+- **API production — hold rollout pending a fix or explicit risk acceptance.** The production lock tree (`npm ls --package-lock-only --omit=dev`) retains the optional peer path `@prisma/client → prisma → @prisma/config` at 6.19.3 even with the CLI declared for development. The runner installs that graph and the migrator uses the CLI. Prisma and its config inherit two highs. No reviewed HTTP, device or payment path feeds recursive objects or attacker-controlled template validation into these configuration dependencies. Confirm the final image contents and trusted configuration sources before accepting residual risk. Record scope, reviewer and review date for any exception. This is a release recommendation, not an automatic CI rule.
+- **API development — nonblocking for runtime.** Nest CLI 11.0.24 pins glob 13.0.6. Jest coverage via babel-plugin-istanbul and test-exclude 7.0.2 uses glob 10.5.0. These chains account for all 19 moderate entries and disappear with dev omitted. Keep patterns and build inputs trusted.
+- **Mobile — nonblocking for the reviewed screens.** Expo 58.1.2 includes @expo/fingerprint 0.22.0 and minimatch in the production dependency graph for build fingerprinting. The other four entries are Lucide 1.89.0, react-native-svg 15.16.0, css-select 5.2.2 and css-what. Screens draw local SVG components. No remote SVG XML or untrusted selector input was found. Reassess before accepting such content. npm production scope alone does not establish execution on iPhone.
+
+### Advisory inventory
+
+| Package and affected locked copies | Severity and effect | First fixed version for this advisory |
+| --- | --- | --- |
+| deepmerge-ts 7.1.5 | High · [recursive merge stack exhaustion](https://github.com/advisories/GHSA-ggr8-5vv4-36mx) | 8.0.0 |
+| effect 3.21.0 | High · [TemplateLiteral regex denial of service](https://github.com/advisories/GHSA-7589-6fvf-x4pw) | 3.22.1 |
+| glob 10.5.0, 13.0.6 | Moderate · [traversal continues after cancellation](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4) | 13.0.7 or 14.0.2 |
+| glob 13.0.6 | Moderate · [unbounded ignore brace expansion](https://github.com/advisories/GHSA-qxr8-q827-836c) | 14.0.6 |
+| glob 10.5.0, 13.0.6 | Moderate · [absolute ignore bypass in braced paths](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) | 14.0.6 |
+| minimatch 9.0.9 (API), 10.2.6 (both) | Moderate · [globparts amplification](https://github.com/advisories/GHSA-g3hv-75wg-m249) | 11.0.1 |
+| minimatch same copies | Moderate · [incorrect literal escaping](https://github.com/advisories/GHSA-c859-jr93-m5j4) | 11.0.8 |
+| css-what 6.2.2 | Moderate · [selector injection on re-emission](https://github.com/advisories/GHSA-4x64-245j-54h4) | 8.1.0 |
+| css-what 6.2.2 | Moderate · [nested parser stack exhaustion](https://github.com/advisories/GHSA-2xp8-p559-r942) | 8.1.0 |
+| css-what 6.2.2 | Moderate · [nested serializer stack exhaustion](https://github.com/advisories/GHSA-9j36-46c5-8qff) | 8.1.0 |
+
+### Compatible remediation
+
+No complete in-range lockfile fix was identified. Prisma config pins both affected versions exactly. Prefer a compatible upstream Prisma/client pair. A scoped Effect 3.22.1+ override needs generation, migration, build and database tests and leaves deepmerge unresolved. Treat npm's Prisma 7.10.1 and Nest CLI 12.0.15 suggestions as major migrations. Verify the resolved graph before claiming either works.
+
+Evaluate Jest's npm-reported non-major update separately, checking coverage and the lock diff. Upgrade Nest and coverage consumers until they support glob 14.0.6+ and minimatch 11.0.8+. Keep Expo 58 and seek a compatible fingerprint update supporting the patched minimatch. The suggested Expo 52.0.49 downgrade is unsuitable. css-select pins the 6.x parser range. Wait for a compatible SVG/selector chain supporting css-what 8.1.0+ and test rendering. Avoid forced cross-major overrides. Refresh affected audits and suites after changes.
 
 ### Compatible changes applied
 
@@ -91,11 +118,3 @@ Counts include packages that inherit advisory status through their dependency gr
 | `brace-expansion` 1.1.14 in API | 1.1.22 for the minimatch 3.x toolchain. This covers the reported recursion and resource-exhaustion advisories in the 1.x line. [Advisory](https://github.com/advisories/GHSA-q2hr-2g5m-vwhr) |
 | TypeScript ESLint's `minimatch` 11.0.9 in API and web | 11.0.12 within the existing range. This patches the recorded affected copy in the toolchain. Separate 9.x and 10.x copies remain. [Advisory](https://github.com/advisories/GHSA-3924-r96c-gp9w) |
 | `terser` 5.46.1 in API | 5.51.4 within the tooling dependency's 5.x range. The advisory concerns input source map content and the package is development-only. [Advisory](https://github.com/advisories/GHSA-6jpm-p5cq-9q44) |
-
-### Residual findings and release implications
-
-- **API production.** Prisma 6.19.3 pulls in `@prisma/config`, `deepmerge-ts` 7.1.5 and `effect` 3.21.0. The four high entries include two inherited findings. The deployment image includes Prisma tooling, but the reviewed call sites place the affected operations in configuration tooling. No reviewed locker HTTP, payment or device request path supplies recursive objects to the merger or templates to the affected Effect compiler. Fixed versions are deepmerge-ts 8.0.0 or later and Effect 3.22.1 or later. The audit's Prisma 7.10.1 suggestion changes major versions, and its config package metadata still lists an affected Effect version. A verified upstream resolution or scoped compatibility test is needed. Keep the highs visible for the release decision. [deepmerge-ts](https://github.com/advisories/GHSA-ggr8-5vv4-36mx) · [Effect](https://github.com/advisories/GHSA-7589-6fvf-x4pw)
-- **API tooling.** The remaining glob and minimatch 9.x/10.x entries flow through Nest CLI, coverage and the Jest family. Glob 13.0.7 addresses the cancellation advisory only. The recorded full fixes require glob 14.0.6 and minimatch 11.0.8 or later, outside the affected consuming ranges. These packages process developer and test patterns, with no reviewed path from external locker requests. [Glob](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) · [Minimatch](https://github.com/advisories/GHSA-c859-jr93-m5j4)
-- **Mobile.** Expo SDK 58's fingerprint tool uses minimatch 10.x during tooling and builds. The audit's Expo 52 downgrade is outside the supported configuration. The SVG findings flow through `react-native-svg`, Lucide and css-select 5.x into css-what 6.x. The compatible SVG patch release still requires css-select 5.x. The CSS parser fix requires css-what 8.1.0 and a compatible consumer. The reviewed screens use bundled SVG components, with no reviewed path accepting remote SVG XML or user-controlled CSS selector strings. No Expo or native package changed, preserving the verified native dependency graph. [Minimatch](https://github.com/advisories/GHSA-c859-jr93-m5j4) · [CSS selector parser](https://github.com/advisories/GHSA-2xp8-p559-r942)
-
-The complete candidate review preserved separate owner and receipt proofs, payment confirmation, revocation at enqueue and delivery, the server-clock cooldown and hardware safety gates. The reconciliation introduced no credentials, private coordinates, generated build output or local environment files. Fresh audits and a documented disposition of the remaining findings are release checks even when the audit still exits nonzero.

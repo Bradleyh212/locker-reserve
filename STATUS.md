@@ -6,12 +6,21 @@ Protected main `e77b2b8` includes PR #38. The operator reported 26 successful Ma
 
 ## Persistent owner candidate
 
-Branch `feature/persistent-owner-access` continues from `e6c4c01`. The owner policy is disabled on fresh install and requires one-time enrollment and activation. The enrolled iPhone restores its rotating session from device-only Keychain and recovers from a lost renewal response. Logout, revocation, emergency policy disable and credential rotation remain operator-controlled.
+Branch `feature/persistent-owner-access` at `820ef9f` builds on PR #38. The owner policy is disabled on fresh install and requires one-time enrollment and activation. The enrolled iPhone restores its rotating session from device-only Keychain and recovers from a lost renewal response. Logout, revocation, emergency policy disable and credential rotation remain operator-controlled.
 
 The five-second customer retry is the default for five-second pulses. The server measures it from the authenticated completion record and still enforces all command, authorization and physical safety checks. My Locker rechecks at the server retry boundary and briefly while new telemetry arrives.
 
-The operator's `7c24b6e` Mac run passed 35 checks plus database teardown. The outstanding functional cases were six reservation fixture failures, the Caddy validation collision and one Playwright assertion involving Metro diagnostics. Corrections are in place. Compatible API and web tooling patches are locked. The Prisma production and mobile advisory chains still require a release risk decision and verified audit reruns.
+**Mac verification at `820ef9f` passed all functional checks.** Of 43 checks, 8 passed in the final run, 31 carried forward and 4 npm audits failed. The 44th summary row records successful disposable database cleanup separately. No native rebuild was needed.
 
-The reconciliation passed 81 API unit tests, 42 mobile unit tests, API build, mobile lint and typecheck, mobile iOS JavaScript export and web lint. Docker, loopback and npm registry constraints prevented the outstanding functional and audit reruns in this session. The resume run carries the Mac's native prebuild, CocoaPods and unsigned iOS Release checks. Hosted clean builds, the Mac functional reruns, signed physical installation and Wi-Fi/cellular acceptance remain pending.
+| Mac verification | Passed |
+| --- | --- |
+| API unit, network, reservation | 81/81, 3/3, 123/123 |
+| Device DB, publication, realtime, HTTP | 44/44, 2/2, 1/1, 2/2 |
+| Mobile unit, mobile browser, web browser | 42/42, 13/13, 58/58 |
+| Supervisor, runtime config, maintenance window, staging CD | 9/9, 10/10, 4/4, 11/11 |
+
+All 20 migrations passed in disposable testing, including fresh installation, upgrade and backup/restore. The fixture verified mobile TLS, renewal recovery and immediate revocation. Unsigned iOS Release compilation carried forward. The new JS bundle exported successfully.
+
+**Pending release review.** API full audit reports 19 moderate and 4 high entries, production 4 high from two Prisma configuration advisories. Mobile reports 7 moderate entries in each scope. Both web scopes are clean. Require a fix or explicit risk decision on the API highs before rollout. Hosted PR CI, signed iPhone Wi-Fi/cellular tests and physical timing remain unverified. This candidate has no deployment or activation approval.
 
 [Testing and physical acceptance](docs/testing/persistent-owner-access.md) · [One-time enrollment, deployment and revocation](docs/security/persistent-owner-access.md) · [Standalone iPhone build](services/mobile/README.md#standalone-iphone-release-build)

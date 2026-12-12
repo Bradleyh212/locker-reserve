@@ -2,6 +2,37 @@
 
 Candidate starts at protected main `e77b2b8` (PR #38). The operator reported all 26 Mac verification stages passed, 18 migrations applied and Build 116 installed through dashboard OTA. The operator also reported responsive door and output telemetry, Map and List discovery, successful PaymentSheet, and supervised customer unlocking. This candidate needs its own acceptance.
 
+## PR summary
+
+- Add durable, revocable owner enrollment for L-001, with renewal recovery after a lost response. Keep receipt ownership, Stripe authorization, supervised OTA and administrator access.
+- Remove redundant unlock preflight reads from the gesture path, keep refreshes visually silent, and measure server retry eligibility independently of the output pulse.
+- Add an optional mobile HTTPS route allowlist, standalone Xcode build instructions, command-correlated timing records and an operator acceptance procedure.
+- Add two additive migrations and disposable tests for owner sessions, recovery, delivery-time revocation and route isolation. Preserve receipt checks, device interlocks and automatic cutoff.
+
+## Mac verification at `820ef9f`
+
+**Mac verification at `820ef9f` passed all functional checks.** Of 43 checks, 8 passed in the final run, 31 carried forward and 4 npm audits failed. The 44th summary row records successful disposable database cleanup separately. No native rebuild was needed.
+
+| Mac verification | Passed |
+| --- | --- |
+| API unit, network, reservation | 81/81, 3/3, 123/123 |
+| Device DB, publication, realtime, HTTP | 44/44, 2/2, 1/1, 2/2 |
+| Mobile unit, mobile browser, web browser | 42/42, 13/13, 58/58 |
+| Supervisor, runtime config, maintenance window, staging CD | 9/9, 10/10, 4/4, 11/11 |
+
+Evidence under `.local-dev/` follows each carried row back to the run that executed it.
+
+- `pr38-mac.l2hhRn` passed API typecheck, build and unit tests, mobile typecheck, lint, unit tests and iOS JS export, and web full audit. See the [four audit failures and disposition](../security/persistent-owner-access.md#dependency-review).
+- `pr38-mac.Eyw9MX` at the same commit passed all three previous functional failures. Reservation passed 4/4 suites including the six corrected cases. Mobile browser passed the slider regression. Disposable staging logged 36 PASS lines including mobile TLS enrollment, lost renewal response recovery and revocation. All 20 migrations, upgrade, fresh install, backup/restore and persistence passed.
+- `pr38-mac.abtlRa` supplied unchanged results including the remaining API suites, staging helpers, firmware host simulations (5,000 waveforms), web browser, web production audit, iOS prebuild, Pods and unsigned Release compilation. No signed installation or physical latency measurement follows from these checks.
+
+## Deployment prerequisites
+
+1. Review the final diff and clean hosted PR CI before any squash merge. Resolve or explicitly accept the [residual production risk](../security/persistent-owner-access.md#dependency-review). No PR workflow run was returned for this SHA during review.
+2. Obtain rollout approval. Follow the [controller, backup, migration and rollback procedure](../security/persistent-owner-access.md#deployment-and-rollback). Verify migrations 19 and 20 in order, an empty initial owner inventory, disabled owner policy, standard pulse zero and 5,000 ms cooldown.
+3. Approve the optional mobile host separately. Verify origin restrictions, trusted forwarding, TLS, per-client limits, private route denial, admin access, signed Stripe webhooks and device WSS. Keep permanent access disabled.
+4. Complete [signed iPhone and supervised acceptance](#physical-acceptance-checklist) under separate authorization. Keep the 12 V supply disconnected for firmware bench work. Do not infer candidate acceptance from Build 116.
+
 ## Unlock timing and retry behavior
 
 | Phase | Finding or evidence |
@@ -51,22 +82,10 @@ The operator recorded 35 passed checks and eight failed checks in `.local-dev/pr
 
 ## Selective re-verification
 
-Run the affected checks first, then do one resumed pass from the branch worktree. The first command reinstalls only changed package graphs and runs the functional regressions. The second command reuses the now-matching installed packages and includes the five audit reruns and remaining affected checks.
+The previous failures above are historical. Reuse successful checks while inputs match. For an audit-only refresh from the same candidate use the following command.
 
 ```sh
-sh scripts/test-pr38-mac.sh --resume .local-dev/pr38-mac.abtlRa --baseline 7c24b6e \
-  --only staging,reservation,mobile-browser,web-lint
-sh scripts/test-pr38-mac.sh --use-installed --resume .local-dev/pr38-mac.abtlRa --baseline 7c24b6e
+sh scripts/test-pr38-mac.sh --resume .local-dev/pr38-mac.l2hhRn --baseline 820ef9f --only api-audit,api-audit-production,mobile-audit,mobile-audit-production
 ```
 
-`--resume` uses the supplied commit as the baseline and compares checked-out inputs. Each previous failure is eligible for a new run and prior passes with unchanged inputs are marked `CARRIED`. `--only` selects explicit checks and their prerequisites. Each invocation runs stages sequentially and writes `plan.txt`, the new logs and `summary.txt`. The staging check can reuse the existing build from the same verified run when its image inputs and the cached image identities match. The carried iOS results cover native project generation, CocoaPods and native Release compilation with the unchanged native configuration. The new JavaScript bundle is exported independently.
-
-The resumed summary recorded 11 newly passed stages, 24 carried stages, 7 environment-blocked attempts and 2 prerequisite skips. In the isolated assistant checkout, both changed lockfiles passed cached `npm ci --offline --ignore-scripts`. API build, TypeScript and 81/81 API unit tests passed. Mobile TypeScript, lint, 42/42 unit tests and iOS bundle export passed. Web lint passed with its existing navigation warning. Docker socket access blocked the staging and reservation reruns. The sandbox blocked the mobile browser listener, and the registry was unreachable for npm audits. The three on-Mac functional failures have identified corrections and await runs outside those restrictions.
-
-Hosted PR CI covers clean API, browser, mobile, firmware and Docker staging checks with no deployment. Before release, obtain fresh full and production-only audits and retest the actual mobile HTTPS route and owner revocation on Wi-Fi and cellular. The operator's successful unsigned native Release compile does not establish signed iPhone or physical acceptance. Keep the [physical acceptance checklist](#physical-acceptance-checklist) for the approved trial.
-
-## PR summary
-
-- Add durable, revocable owner enrollment for L-001, with renewal recovery after a lost response. Keep receipt ownership, Stripe authorization, supervised OTA and administrator access.
-- Remove redundant unlock preflight reads from the gesture path, keep refreshes visually silent, and measure server retry eligibility independently of the output pulse.
-- Add an optional mobile HTTPS route allowlist, standalone Xcode build instructions, command-correlated timing records and an operator acceptance procedure.
+After dependency changes, include the affected install, build and regression checks. Preserve native evidence while native inputs match.
