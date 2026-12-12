@@ -12,7 +12,8 @@ import { Prisma, Reservation } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { DevicesService, HARD_MAX_PULSE_MS } from '../devices/devices.service';
 import { RedisCacheService } from '../cache/redis-cache.service';
-import { bearerHash, customerStatus, digest, eligible } from './access-policy';
+import { type OwnerAccess } from '../owner/owner-policy';
+import { bearerHash, customerStatus, eligible, physicalPilotLockerId } from './access-policy';
 
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -41,14 +42,15 @@ export class CustomerAccessService {
     return r;
   }
 
-  private async target(tx: Prisma.TransactionClient, r: Reservation) {
+  private async target(tx: Prisma.TransactionClient, r: Reservation, owner?: OwnerAccess) {
     await tx.$queryRaw`SELECT "id" FROM "Locker" WHERE "id" = ${r.lockerId} FOR SHARE`;
     const device = await tx.lockerDevice.findUnique({
       where: { lockerId: r.lockerId },
       select: { id: true },
     });
     if (!device) throw new ConflictException('Locker is unavailable');
-    const pulseMs = Number(process.env.CUSTOMER_UNLOCK_PULSE_MS);
+    const grant = r.lockerId === physicalPilotLockerId ? owner : undefined;
+    const pulseMs = grant ? HARD_MAX_PULSE_MS : Number(process.env.CUSTOMER_UNLOCK_PULSE_MS);
     if (
       !Number.isInteger(pulseMs) ||
       pulseMs < 1 ||
@@ -59,11 +61,11 @@ export class CustomerAccessService {
     return {
       id: device.id,
       pulse: { pulseMs, reason: 'Reservation access' },
-      scope: { reservationId: r.id, lockerId: r.lockerId, endTime: r.endTime },
+      scope: { reservationId: r.id, lockerId: r.lockerId, endTime: r.endTime, owner: grant },
     };
   }
 
-  async readiness(id: string, header?: string) {
+  async readiness(id: string, header?: string, owner?: OwnerAccess) {
     const hash = bearerHash(header);
     await this.owner(id, hash);
     return this.db.$transaction(async (tx) => {
@@ -90,7 +92,7 @@ export class CustomerAccessService {
       let pulseMs = 0;
       let failure: HttpException | undefined;
       try {
-        const target = await this.target(tx, r);
+        const target = await this.target(tx, r, owner);
         await this.devices.checkPulse(tx, target.id, target.pulse, target.scope);
         pulseMs = target.pulse.pulseMs;
       } catch (error) {
@@ -104,11 +106,16 @@ export class CustomerAccessService {
       const outputStamp = d?.outputObservedAt ?? seen;
       const doorFresh = isFresh(seen, now) && isFresh(doorStamp, now);
       const freshness = freshnessMs();
+      const outputFresh = isFresh(seen, now) && isFresh(outputStamp, now);
+      const outputExpiry = outputFresh ? Math.min(seen!.getTime(), outputStamp!.getTime()) + freshness : 0;
       const doorExpiry = doorFresh ? Math.min(seen!.getTime(), doorStamp!.getTime()) + freshness : 0;
       const physical = pulseMs === HARD_MAX_PULSE_MS && process.env.OTA_ENABLED === 'false';
       const authorizationExpiry = pulseMs && doorFresh && isFresh(outputStamp, now)
         ? Math.min(doorExpiry, outputStamp!.getTime() + freshness, r.endTime.getTime() - pulseMs,
-            now + 5000, physical ? Number(process.env.CUSTOMER_PILOT_UNTIL_MS) - pulseMs : Infinity)
+            now + 5000, physical
+              ? (owner && r.lockerId === physicalPilotLockerId
+                ? owner.accessExpiresAt.getTime() : Number(process.env.CUSTOMER_PILOT_UNTIL_MS)) - pulseMs
+              : Infinity)
         : 0;
       const available = authorizationExpiry > now && eligible(r, now);
       const detail = failure?.getResponse();
@@ -121,6 +128,8 @@ export class CustomerAccessService {
         code: available ? 'READY' : cooldown ? 'COOLDOWN' : 'LOCKER_UNAVAILABLE',
         ...(available && physical ? { unlockMode: 'PHYSICAL' } : {}),
         ...(cooldown ? { retryAt: detail.retryAt } : {}),
+        output: d && outputExpiry > now && ['ACTIVE', 'INACTIVE'].includes(d.outputState)
+          ? { state: d.outputState, expiresAt: new Date(outputExpiry) } : null,
         door: d ? {
           state: doorFresh ? d.doorState : 'UNKNOWN',
           observedAt: doorStamp,
@@ -135,6 +144,8 @@ export class CustomerAccessService {
     id: string,
     header: string | undefined,
     key: string | undefined,
+    owner?: OwnerAccess,
+    receivedAt = Date.now(),
   ) {
     const hash = bearerHash(header);
     await this.owner(id, hash);
@@ -165,7 +176,7 @@ export class CustomerAccessService {
         return { response: customerStatus(previous), replayed: true };
       if (!eligible(r, Date.now()))
         throw new ForbiddenException('Reservation is not eligible for access');
-      const target = await this.target(tx, r);
+      const target = await this.target(tx, r, owner);
       const command = await this.devices.createPulse(
         tx,
         target.id,
@@ -177,8 +188,10 @@ export class CustomerAccessService {
     });
     this.logger.log({
       event: 'customer_unlock_request',
-      reservationId: id,
       commandId: response.commandId,
+      receivedAt: new Date(receivedAt).toISOString(),
+      committedAt: new Date().toISOString(),
+      issuedAt: response.issuedAt,
       status: response.status,
       replayed,
     });

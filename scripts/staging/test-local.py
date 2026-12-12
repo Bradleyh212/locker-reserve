@@ -3,10 +3,12 @@
 Requires Docker and available loopback ports 58080/58443. No real secrets/payments.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import ssl
+import secrets
 import subprocess
 import tempfile
 import uuid
@@ -43,6 +45,8 @@ PROXY_IP=172.30.91.2
     import maintenance
     legacy = temporary/'legacy-Caddyfile'
     reviewed = (root/'infra/staging/Caddyfile').read_text()
+    mobile_routes = (root/'infra/staging/Caddyfile.mobile-routes').read_text().replace(
+        'mobile.lockerreserve.com', 'mobile.localhost')
     legacy.write_text(reviewed.replace(maintenance.OTA_PATHS, '').replace('/v1/device/live ', ''))
     with envfile.open('a') as stream:
         stream.write(f'STAGING_CADDYFILE={legacy}\n')
@@ -82,11 +86,23 @@ PROXY_IP=172.30.91.2
         # Fresh strict TLS client tests denied requests before enabling exact tester IP.
         import http.client, socket
         context=ssl.create_default_context(cafile=ca)
-        def status(host,path,headers=None):
+        def probe(host,path,headers=None,method='GET',body=None):
             connection=http.client.HTTPSConnection(host,58443,context=context)
             connection.sock=context.wrap_socket(socket.create_connection(('127.0.0.1',58443)),server_hostname=host)
-            connection.request('GET',path,headers=headers or {})
-            response=connection.getresponse();code=response.status;response.read();connection.close();return code
+            try:
+                connection.request(method,path,body=body,headers=headers or {})
+                response=connection.getresponse()
+                return response.status, response.read()
+            finally:
+                connection.close()
+        def status(host,path,headers=None,method='GET'):
+            return probe(host,path,headers,method)[0]
+        def owner_post(operation, body):
+            return probe('mobile.localhost', '/v1/owner/session/' + operation,
+                         {'Content-Type':'application/json'}, 'POST', json.dumps(body))
+        def owner_operator(action, credential_hash=None):
+            compose('exec','-T','api','node','scripts/runtime-config.cjs','node','scripts/owner-access.cjs',
+                    action,input=credential_hash,text=True,capture_output=True)
         for host,path in [('staging.localhost','/book'),('staging.localhost','/api/auth/me'),('api-staging.localhost','/auth/me')]:
             if status(host,path,{'X-Forwarded-For':'192.0.2.1'})!=403: raise RuntimeError('Private boundary bypass')
         if status('api-staging.localhost','/v1/device/commands/next')!=401: raise RuntimeError('Device auth bypass')
@@ -94,6 +110,36 @@ PROXY_IP=172.30.91.2
         from maintenance_fixture import exercise, exercise_proxy
         fixture_env = {**env, 'STAGING_IMAGES_FILE': str(override)}
         exercise_proxy(temporary, fixture_env, status)
+        # The maintenance rehearsal compares its legacy files byte for byte.
+        # Bind the separate mobile candidate after the legacy rollback test.
+        legacy.write_text(reviewed + '\n' + mobile_routes)
+        # Compose run tries to claim the same static proxy IP as the running service.
+        compose('exec','-T','caddy','caddy','validate','--config','-','--adapter','caddyfile',
+                input=legacy.read_text(),text=True)
+        compose('up','-d','--no-deps','--force-recreate','--wait','caddy')
+        for method,path,expected in [
+            ('GET','/public/lockers/discovery',200),
+            ('GET','/public/reservations/recovery',400),
+            ('GET','/public/reservations/63b82e6e-0f8c-48d7-8f12-27ae31c297d9',401),
+            ('POST','/v1/owner/session/login',401),
+            ('GET','/v1/owner/session/login',404),
+            ('DELETE','/public/reservations/recovery',404),
+            ('GET','/v1/admin/devices',404),
+            ('GET','/auth/me',404),
+            ('GET','/api/auth/me',404),
+            ('GET','/v1/device/live',404),
+            ('POST','/payments/webhook',404),
+            ('GET','/health',404),
+        ]:
+            if status('mobile.localhost',path,{'X-Forwarded-For':'192.0.2.1'},method)!=expected:
+                raise RuntimeError(f'Mobile route boundary rejected its expected status: {method} {path}')
+        print('PASS mobile method and path allowlist, private routes remain inaccessible',flush=True)
+        credential = secrets.token_urlsafe(32)
+        owner_operator('enroll', hashlib.sha256(credential.encode()).hexdigest())
+        status_code, response = owner_post('login', {'credential':credential})
+        if status_code != 200:
+            raise RuntimeError('Owner enrollment fixture could not authenticate through the mobile host')
+        refresh_token = json.loads(response)['refreshToken']
         networks=json.loads(subprocess.check_output(['docker','inspect',project+'-caddy-1','--format','{{json .NetworkSettings.Networks}}']))
         gateway=networks[project+'_outbound']['Gateway']
         write_override(gateway+'/32')
@@ -109,7 +155,15 @@ PROXY_IP=172.30.91.2
         count=compose('exec','-T','db','psql','-U','locker','-d','locker_staging','-Atc','SELECT COUNT(*) FROM "Reservation" WHERE "lockerId"=\'staging-fixture-locker\';',capture_output=True,text=True).stdout.strip()
         if count!='1': raise RuntimeError('Persistent reservation did not survive replacement')
         compose('run','--rm','migrate')
+        successor = secrets.token_urlsafe(32)
+        renewal = {'refreshToken':refresh_token, 'nextRefreshToken':successor}
+        if owner_post('renew', renewal)[0] != 200 or owner_post('renew', renewal)[0] != 200:
+            raise RuntimeError('Owner enrollment or response-loss recovery failed after container replacement')
+        owner_operator('disable-account')
+        if owner_post('renew', renewal)[0] != 401 or owner_post('login', {'credential':credential})[0] != 401:
+            raise RuntimeError('Owner account revocation did not take effect')
         print('PASS migration rerun, backup/restore, container replacement and database persistence',flush=True)
+        print('PASS mobile TLS owner enrollment, persistent renew, lost response recovery and immediate revocation',flush=True)
     finally:
         if started:
             # Destructive cleanup is restricted to this new fixture-only project.

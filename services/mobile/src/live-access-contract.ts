@@ -1,13 +1,14 @@
-import { localBase, physicalId, stagingBase, uuid } from "./live-hold-contract.ts";
+import { localBase, physicalId, trustedRemote, uuid } from "./live-hold-contract.ts";
 import { liveReservationStatus } from "./live-checkout-state.ts";
 import type { Sample } from "./live-payment.ts";
 
-export type Command = { commandId: string; status: string; acknowledged: boolean };
+export type Command = { commandId: string; status: string; acknowledged: boolean; completedAt?: string | null };
 export type Readiness = {
   available: boolean; code: string; paymentState: string; serverNow: string;
   authorizationValidUntil?: string | null;
   unlockMode?: "PHYSICAL";
   retryAt?: string; commands: Command[];
+  output?: { state: "ACTIVE" | "INACTIVE"; expiresAt: string } | null;
   door: { state: string; observedAt: string | null; expiresAt?: string | null; fresh: boolean } | null;
 };
 
@@ -17,7 +18,8 @@ const timestamp = (value: unknown): value is string =>
 export function parseCommand(input: unknown): Command {
   const command = input as Command;
   if (!command || typeof command.commandId !== "string" || !uuid.test(command.commandId) ||
-      typeof command.status !== "string" || typeof command.acknowledged !== "boolean")
+      typeof command.status !== "string" || typeof command.acknowledged !== "boolean" ||
+      (command.completedAt != null && !timestamp(command.completedAt)))
     throw Error("Unexpected unlock response");
   return command;
 }
@@ -29,6 +31,7 @@ export function parseReadiness(input: unknown): Readiness {
       typeof r.paymentState !== "string" || !timestamp(r.serverNow) ||
       (r.authorizationValidUntil != null && !timestamp(r.authorizationValidUntil)) ||
       (r.retryAt !== undefined && !timestamp(r.retryAt)) || !Array.isArray(r.commands) || r.commands.length > 10 ||
+      (r.output != null && (!["ACTIVE", "INACTIVE"].includes(r.output.state) || !timestamp(r.output.expiresAt))) ||
       (r.door !== null && (!r.door || !["OPEN", "CLOSED", "UNKNOWN"].includes(r.door.state) ||
         typeof r.door.fresh !== "boolean" || (r.door.observedAt !== null && !timestamp(r.door.observedAt)) ||
         (r.door.expiresAt != null && !timestamp(r.door.expiresAt)))))
@@ -51,7 +54,7 @@ export function canUnlock(
 ) {
   const elapsed = Math.max(0, current - observedAt);
   const origin = base.replace(/\/$/, "");
-  const enabled = origin === localBase || (origin === stagingBase && sample.value.lockerId === physicalId && access.unlockMode === "PHYSICAL");
+  const enabled = origin === localBase || (trustedRemote(origin) && sample.value.lockerId === physicalId && access.unlockMode === "PHYSICAL");
   return enabled && access.available && access.code === "READY" &&
     elapsed < remainingBound(access, access.authorizationValidUntil) &&
     access.paymentState === "SUCCEEDED" && freshDoor(access, elapsed) === "CLOSED" &&
@@ -70,4 +73,25 @@ export async function requestOnce(
   const key = savedKey && !previous ? savedKey : await persist();
   if (!allowed()) return null;
   return post(key);
+}
+
+// Data returned by the server, anchored to a monotonic local clock. Eligibility
+// still requires a fresh READY response after this display reaches zero.
+export function retryDelay(r: Readiness, receivedAt: number, current: number) {
+  return Math.max(0, receivedAt + remainingBound(r, r.retryAt) - current);
+}
+
+
+// While the firmware result and fresh door/output telemetry converge, check
+// briefly at the in-flight cadence. A fresh server READY still gates any POST.
+export function nextAccessPoll(r: Readiness | null | undefined, command: Command | null | undefined,
+  receivedAt: number, current: number) {
+  if (r?.retryAt) return Math.max(100, retryDelay(r, receivedAt, current));
+  if (command?.status === "PENDING" || command?.status === "DELIVERY_ATTEMPTED") return 900;
+  if (r?.code === "LOCKER_UNAVAILABLE" && command?.status === "OUTPUT_PULSE_COMPLETED" &&
+      timestamp(command.completedAt)) {
+    const elapsed = Math.max(0, Date.parse(r.serverNow) - Date.parse(command.completedAt)) +
+      Math.max(0, current - receivedAt);
+    if (elapsed < 10000) return 900;
+  }
 }

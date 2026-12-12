@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { inventoryWhere, type InventoryScope } from '../lockers/inventory-visibility';
+import { lockOwnerAccess, type OwnerAccess } from '../owner/owner-policy';
 import { reservationAmount } from '../customer/access-policy';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
@@ -29,6 +30,7 @@ export class ReservationsService {
     accessTokenHash?: string,
     requestKey?: string,
     scope: InventoryScope = 'public',
+    owner?: OwnerAccess,
   ) {
     const start = new Date(dto.startTime);
     const end = new Date(dto.endTime);
@@ -77,6 +79,8 @@ export class ReservationsService {
       }
 
       await tx.$queryRaw`SELECT "id" FROM "Locker" WHERE "id" = ${dto.lockerId} FOR UPDATE`;
+      if (owner && !await lockOwnerAccess(tx, owner.sessionId, owner.policyVersion))
+        throw new NotFoundException('Locker unavailable');
       const locker = await tx.locker.findFirst({
         where: { id: dto.lockerId, AND: inventoryWhere(scope) },
       });

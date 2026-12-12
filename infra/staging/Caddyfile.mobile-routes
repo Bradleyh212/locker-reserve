@@ -1,0 +1,29 @@
+# Operator-reviewed optional vhost. Append to the active Caddyfile only after review.
+# The default staging Caddyfile intentionally has no import for this file.
+mobile.lockerreserve.com {
+	import site_security
+	route {
+		@mobileRead {
+			method GET
+			path_regexp ^/(public/lockers/(discovery|availability)|public/reservations/(recovery|[0-9a-fA-F-]{36})|v1/customer/reservations/[0-9a-fA-F-]{36}/(access|unlock-requests(/[0-9a-fA-F-]{36})?))$
+		}
+		handle @mobileRead {
+			reverse_proxy api-proxy:3001 {
+				import proxy_headers
+			}
+		}
+		@mobileWrite {
+			method POST
+			path_regexp ^/(v1/owner/session/(login|renew|logout)|public/reservations/(hold|[0-9a-fA-F-]{36}/cancel)|public/payments/create-intent|v1/customer/reservations/[0-9a-fA-F-]{36}/unlock-requests)$
+		}
+		handle @mobileWrite {
+			request_body {
+				max_size 8KB
+			}
+			reverse_proxy api-proxy:3001 {
+				import proxy_headers
+			}
+		}
+		respond 404
+	}
+}

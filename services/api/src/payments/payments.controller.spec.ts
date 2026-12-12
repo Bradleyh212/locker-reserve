@@ -1,3 +1,4 @@
+import { RedisCacheService } from '../cache/redis-cache.service';
 import { JwtModule } from '@nestjs/jwt'
 import { GUARDS_METADATA } from '@nestjs/common/constants'
 import { Test, TestingModule } from '@nestjs/testing'
@@ -13,6 +14,7 @@ describe('PaymentsController', () => {
 			imports: [JwtModule.register({ secret: 'test' })],
 			controllers: [PaymentsController],
 			providers: [
+        { provide: RedisCacheService, useValue: { limitAccess: jest.fn() } },
 				{
 					provide: PaymentsService,
 					useValue: {},

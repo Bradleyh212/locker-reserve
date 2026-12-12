@@ -122,6 +122,9 @@ model DeviceCommand {
   reservationId String?
   reservation Reservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
   requestKey String?
+  ownerSessionId String?
+  ownerSession OwnerSession? @relation(fields: [ownerSessionId], references: [id], onDelete: Restrict)
+  ownerPolicyVersion Int?
   @@unique([reservationId, requestKey])
   reconciliation DeviceCommandReconciliation?
   @@index([deviceId, issuedAt])
@@ -223,4 +226,27 @@ model OtaWindowRequest {
   requestedAt DateTime  @default(now()) @db.Timestamptz
   status      String    @default("QUEUED")
   finishedAt  DateTime? @db.Timestamptz
+}
+
+// The only enrolled mobile owner is managed by the operator.
+model OwnerAccount {
+  id String @id
+  credentialHash String
+  disabledAt DateTime?
+  prototypeEnabledAt DateTime?
+  policyVersion Int @default(0)
+  sessions OwnerSession[]
+}
+
+model OwnerSession {
+  id String @id @default(uuid())
+  accountId String
+  account OwnerAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  accessHash String @unique
+  refreshHash String @unique
+  accessExpiresAt DateTime
+  refreshExpiresAt DateTime?
+  revokedAt DateTime?
+  commands DeviceCommand[]
+  @@index([accountId, revokedAt])
 }

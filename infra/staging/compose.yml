@@ -66,6 +66,7 @@ services:
       DEVICE_MAX_PULSE_MS: "5000"
       ADMIN_UNLOCK_COOLDOWN_MS: "${ADMIN_UNLOCK_COOLDOWN_MS:-5000}"
       CUSTOMER_UNLOCK_PULSE_MS: "0"
+      CUSTOMER_UNLOCK_COOLDOWN_MS: "${CUSTOMER_UNLOCK_COOLDOWN_MS:-5000}"
     secrets: [api_config]
     volumes: ["firmware:/firmware:ro"]
     networks:

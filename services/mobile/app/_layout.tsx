@@ -1,3 +1,4 @@
+import { useRestoreOwnerSession } from "../src/owner-session";
 import { useStripeReturn } from "../src/payment-sheet";
 import { Stack } from "expo-router";
 import { Provider } from "../src/session";
@@ -25,6 +26,7 @@ function NavigationStack() {
 }
 export default function Layout() {
   useStripeReturn();
+  useRestoreOwnerSession();
   return (
     <Provider>
       <SavedProvider>

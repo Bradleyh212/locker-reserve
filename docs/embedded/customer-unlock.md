@@ -1,5 +1,7 @@
 # Customer digital keys and reservation access
 
+For the optional persistent owner policy, remote route and physical acceptance, see the [owner access release review](../testing/persistent-owner-access.md) and [operator procedure](../security/persistent-owner-access.md). The temporary pilot below remains available separately.
+
 ## One booking, one ownership credential
 
 Use the existing `/book` flow and `/public/reservations/hold`, `/public/reservations/recovery`, owned status/cancel routes, and `/public/payments/create-intent` contracts described in [booking recovery](../booking-recovery.md). There is no separate customer hold or payment endpoint. The browser persists a random bearer proof and creation UUID before creation; PostgreSQL stores its hash and the original ten-minute hold deadline. Recovery never extends that deadline. Reservation IDs, Stripe redirect parameters and administrator knowledge of an ID are not ownership proof.

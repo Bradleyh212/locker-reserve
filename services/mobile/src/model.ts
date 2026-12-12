@@ -1,5 +1,5 @@
 import { holdRemaining } from "./live-checkout-state.ts";
-import { physicalId, stagingCheckout, type Snapshot } from "./live-hold-contract.ts";
+import { OwnedRequestError, physicalId, stagingCheckout, type Snapshot } from "./live-hold-contract.ts";
 
 export type Locker = { id: string; code: string; location: string; displayName?: string | null; available?: boolean };
 export type Slot = {
@@ -145,20 +145,24 @@ export async function readAvailability(
   signal: AbortSignal,
   request = fetch,
   prototypeInvite?: string,
+  ownerToken?: string,
 ): Promise<{ rows: Locker[]; complete: boolean; prototypeVisibilityMs?: number }> {
   const url = new URL(availabilityUrl(base, slot));
 
-  const scoped = prototypeInvite && stagingCheckout(base, "native");
+  const trusted = stagingCheckout(base, "native");
+  const scoped = trusted && (prototypeInvite || ownerToken);
   const response = await request(url.toString(), {
     method: "GET",
     credentials: "omit",
     headers: {
       Accept: "application/vnd.lockerreserve.availability.v2+json",
-      ...(scoped ? { Authorization: `LockerPrototype ${prototypeInvite}` } : {}),
+      ...(trusted && ownerToken ? { Authorization: `LockerOwner ${ownerToken}` } :
+        trusted && prototypeInvite ? { Authorization: `LockerPrototype ${prototypeInvite}` } : {}),
     },
     redirect: "error",
     signal,
   });
+  if (response.status === 401 && trusted && ownerToken) throw new OwnedRequestError(401);
   if (!response.ok)
     throw Error(
       response.status === 403

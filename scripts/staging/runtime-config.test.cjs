@@ -45,3 +45,15 @@ test('prototype invite is optional, loaded only from the private staging file an
   using({ ...scoped, [expires]: '' }, file => assert.throws(() => configuration({ STAGING_CONFIG_FILE: file })));
   using({ ...sample, [field]: scoped[field] }, file => assert.throws(() => configuration({ STAGING_CONFIG_FILE: file })));
 });
+
+test('five-second customer cooldown defaults without arming the standard API', () => using(sample, file => {
+  const settings = { STAGING_CONFIG_FILE: file, DEVICE_MAX_PULSE_MS: '5000',
+    CUSTOMER_UNLOCK_PULSE_MS: '0', OTA_ENABLED: 'false', OTA_WINDOW_CONTROL: 'false' };
+  assert.equal(configuration(settings).CUSTOMER_UNLOCK_COOLDOWN_MS, '5000');
+  for (const ms of ['5000', '30000']) {
+    const result = configuration({ ...settings, CUSTOMER_UNLOCK_COOLDOWN_MS: ms });
+    assert.equal(result.CUSTOMER_UNLOCK_COOLDOWN_MS, ms);
+    assert.equal(result.CUSTOMER_UNLOCK_PULSE_MS, '0');
+  }
+  assert.throws(() => configuration({ ...settings, CUSTOMER_UNLOCK_COOLDOWN_MS: '0' }));
+}));

@@ -83,6 +83,44 @@ describe('device command boundaries', () => {
       }
     }
   });
+  it('defaults to an exact five-second customer cooldown from completion and preserves the explicit fallback', async () => {
+    jest.useFakeTimers();
+    const start = Date.now();
+    const lockerId = '518cf2f3-c0db-46b0-8138-f579f76aac3c';
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env, NODE_ENV: 'production', CUSTOMER_UNLOCK_PULSE_MS: '5000',
+      DEVICE_MAX_PULSE_MS: '5000', OTA_ENABLED: 'false', OTA_WINDOW_CONTROL: 'false',
+      CUSTOMER_PILOT_LOCKER_ID: lockerId, CUSTOMER_PILOT_UNTIL_MS: String(start + 60000),
+      ADMIN_UNLOCK_COOLDOWN_MS: '5000', CUSTOMER_UNLOCK_COOLDOWN_MS: '30000',
+    });
+    try {
+      db.deviceCommandReconciliation = { findFirst: jest.fn().mockResolvedValue(null) };
+      db.$queryRaw.mockResolvedValue([{ clear: true }]);
+      const scope = { lockerId, reservationId: 'fixture', endTime: new Date(start + 60000) };
+      const check = async () => {
+        ready();
+        Object.assign(await db.lockerDevice.findUnique(), {
+          lockerId, maxPulseMs: 5000, doorObservedAt: new Date(), outputObservedAt: new Date(),
+        });
+        return service.checkPulse(db, 'd', { pulseMs: 5000, reason: 'Fixture' }, scope);
+      };
+      db.deviceCommand.findFirst.mockResolvedValue({
+        issuedAt: new Date(start - 6000), completedAt: new Date(start), result: 'OUTPUT_PULSE_COMPLETED',
+      });
+      jest.setSystemTime(start + 4999);
+      await expect(check()).rejects.toMatchObject({ response: { retryAt: new Date(start + 24000) } });
+      delete process.env.CUSTOMER_UNLOCK_COOLDOWN_MS;
+      await expect(check()).rejects.toMatchObject({ response: { retryAt: new Date(start + 5000) } });
+      jest.setSystemTime(start + 5000);
+      await expect(check()).resolves.toMatchObject({ lockerId });
+      db.deviceCommand.count.mockResolvedValue(1);
+      await expect(check()).rejects.toThrow(/unresolved/);
+    } finally {
+      env.restore();
+      jest.useRealTimers();
+    }
+  });
+
   it('reports server limits and unresolved commands to the dashboard', async () => {
     ready();
     const device = await db.lockerDevice.findUnique();

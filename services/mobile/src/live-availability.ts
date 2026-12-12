@@ -3,10 +3,11 @@ import { fetch as expoFetch } from "expo/fetch";
 import { AppState } from "react-native";
 import { liveCheckoutConfigured, loadDraft, requestHold } from "./live-hold-storage";
 import { holdRemaining } from "./live-checkout-state";
-import { physicalId, type Snapshot } from "./live-hold-contract";
+import { OwnedRequestError, physicalId, type Snapshot } from "./live-hold-contract";
 import { useSlotValidity } from "./slot-validity";
 import { hour, ownedPendingHold, readAvailability, type Locker, type Mode, type Slot } from "./model";
 
+import { restoreOwnerSession, useOwnerSession } from "./owner-session";
 import { canEnterPrototypeInvite, usePrototypeInvite } from "./prototype-invite";
 
 type Observation = {
@@ -26,14 +27,15 @@ export function invalidateLiveAvailability() {
 
 export function useLiveAvailability(mode: Mode, slot: Slot) {
   const invite = usePrototypeInvite();
+  const { token } = useOwnerSession();
   const valid = useSlotValidity(slot);
   const [sample, setSample] = useState<Observation>();
   const [revision, revise] = useState(0);
   const refresh = useCallback(() => revise((n) => n + 1), []);
   const [prototypeGrant, setPrototypeGrant] = useState<{ revision: number; expiry: number }>();
-  const [authorization, setAuthorization] = useState({ invite, revision: 0 });
-  if (authorization.invite !== invite)
-    setAuthorization({ invite, revision: authorization.revision + 1 });
+  const [authorization, setAuthorization] = useState({ invite, token, revision: 0 });
+  if (authorization.invite !== invite || authorization.token !== token)
+    setAuthorization({ invite, token, revision: authorization.revision + 1 });
   const key = [authorization.revision, mode, slot.start, slot.hours, slot.immediate, valid, revision].join(":");
 
   useEffect(() => {
@@ -48,7 +50,7 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
       const observedAt = performance.now();
       const timeout = setTimeout(() => request.abort(), 10000);
       try {
-        const { rows, complete, prototypeVisibilityMs } = await readAvailability(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", slot, request.signal, expoFetch, invite);
+        const { rows, complete, prototypeVisibilityMs } = await readAvailability(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", slot, request.signal, expoFetch, invite, token);
         clearTimeout(timeout);
         if (stopped) return;
         if (request.signal.aborted) throw Error("Availability request timed out.");
@@ -74,6 +76,10 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
           setSample({ key, rows: inventory, complete, owned, observedAt, receiptObservedAt });
         }
       } catch (error) {
+        if (!stopped && token && error instanceof OwnedRequestError && error.status === 401) {
+          setPrototypeGrant(undefined);
+          void restoreOwnerSession(true);
+        }
         if (!stopped)
           setSample({ key, observedAt, error: request.signal.aborted ? "Availability request timed out." :
             error instanceof Error ? error.message : "Availability is temporarily unavailable." });
@@ -91,7 +97,7 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
       foreground.remove();
       listeners.delete(refresh);
     };
-  }, [authorization.revision, invite, key, mode, refresh, slot, valid]);
+  }, [authorization.revision, invite, key, mode, refresh, slot, token, valid]);
 
   useEffect(() => {
     if (!prototypeGrant) return;

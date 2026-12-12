@@ -1,3 +1,4 @@
+import { RedisCacheService } from './cache/redis-cache.service';
 import { Test } from '@nestjs/testing';
 import { Controller, Post, Req, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
@@ -21,7 +22,7 @@ describe('TLS termination and unchanged signed bytes', () => {
   async function application(peer?: string) {
     const module = await Test.createTestingModule({
       controllers: [Fixture],
-      providers: [ReservationCredentialGuard],
+      providers: [ReservationCredentialGuard, { provide: RedisCacheService, useValue: { limitAccess: jest.fn() } }],
     }).compile();
     const app = module.createNestApplication({ rawBody: true });
     configureProxy(app.getHttpAdapter().getInstance(), {

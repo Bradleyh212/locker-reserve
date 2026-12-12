@@ -1,10 +1,11 @@
+import { ownerAccessToken, restoreOwnerSession } from "./owner-session";
 import { prototypeInvite } from "./prototype-invite";
 import { clearableReceipt } from "./live-checkout-state";
 import { fetch as expoFetch } from "expo/fetch";
 import { Platform } from "react-native";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
-import { holdRequest, ownedRequest, parseDraft, readReceiptArchive, stagingCheckout, physicalId, localBase, uuid, submitHold, tokenFromBytes, validTerms, type ArchivedReceipt, type Draft, type Terms, type Snapshot } from "./live-hold-contract";
+import { holdRequest, ownedRequest, OwnedRequestError, parseDraft, readReceiptArchive, stagingCheckout, physicalId, localBase, uuid, submitHold, tokenFromBytes, validTerms, type ArchivedReceipt, type Draft, type Terms, type Snapshot } from "./live-hold-contract";
 
 function storageKey() {
   return base().replace(/\/$/, "") === localBase
@@ -50,7 +51,11 @@ async function prepareDraft(terms: Terms): Promise<Draft> {
   return d;
 }
 export function requestHold(d: Draft, operation: "create" | "recover" | "cancel", id?: string) {
-  return holdRequest(base(), d, operation, id, expoFetch, prototypeInvite());
+  const ownerToken = operation === "create" ? ownerAccessToken() : undefined;
+  return holdRequest(base(), d, operation, id, expoFetch, prototypeInvite(), ownerToken).catch(error => {
+    if (ownerToken && error instanceof OwnedRequestError && error.status === 401) void restoreOwnerSession(true);
+    throw error;
+  });
 }
 // Only explicitly clear a freshly recovered terminal, unpaid, unbound receipt.
 export async function discardTerminal(d: Draft, s: Snapshot) {
@@ -147,7 +152,13 @@ export function requestOwned<T>(
   draft: Draft, path: string, decode: (value: unknown) => T,
   options?: { body?: object; key?: string; missing?: boolean },
 ) {
-  return ownedRequest(base(), draft, path, decode, expoFetch, options);
+  const ownerToken = path.endsWith("/access") || (options?.body && path.endsWith("/unlock-requests"))
+    ? ownerAccessToken() : undefined;
+  return ownedRequest(base(), draft, path, decode, expoFetch, { ...options, ownerToken }).catch(error => {
+    if (ownerToken && error instanceof OwnedRequestError && error.status === 401)
+      void restoreOwnerSession(true);
+    throw error;
+  });
 }
 
 function unlockStorageKey(reservation: string) {
