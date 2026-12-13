@@ -47,3 +47,8 @@ compiler=${CXX:-c++}
   -I"$firmware_dir/test/stubs" "$firmware_dir/test/device_live_tls_test.cpp" \
   -o "$firmware_dir/build/device-live-tls-tests"
 "$firmware_dir/build/device-live-tls-tests" "$firmware_dir/certs/isrg-root-x1.pem" "$firmware_dir/certs/isrg-root-x2.pem"
+
+"$compiler" -std=c++17 -Wall -Wextra -Werror -pedantic -I"$firmware_dir/include" \
+  -I"$firmware_dir/test/stubs" "$firmware_dir/src/locker.cpp" \
+  "$firmware_dir/test/unlock_reliability_test.cpp" -o "$firmware_dir/build/unlock-reliability-tests"
+"$firmware_dir/build/unlock-reliability-tests"

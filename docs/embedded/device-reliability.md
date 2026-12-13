@@ -20,7 +20,7 @@ Existing `POST /v1/device/heartbeat` fields remain unchanged. New firmware adds 
 }
 ```
 
-Boot IDs are random per boot, not credentials. Uptime uses the ESP32 64-bit monotonic timer rather than the wrapping Arduino millisecond counter. Reset reason comes from `esp_reset_reason()`; unsupported values map to UNKNOWN. Counters saturate at 2,147,483,647 and reset per boot. Wi-Fi counts observed connected-to-disconnected transitions; short losses during blocking calls can be missed. Communication failures count non-2xx requests and requests skipped because connectivity, clock, or HTTPS setup was unavailable. They do not establish the exact cause of failure. The existing firmware version string is preserved for OTA integration.
+Boot IDs are random per boot, not credentials. Uptime uses the ESP32 64-bit monotonic timer rather than the wrapping Arduino millisecond counter. Reset reason comes from `esp_reset_reason()`; unsupported values map to UNKNOWN. Counters saturate at 2,147,483,647 and reset per boot. Wi-Fi counts observed connected-to-disconnected transitions. The firmware latches station disconnect and lost-IP events even during blocking calls. Multiple events in one loop pass can count as one loss. Communication failures include skipped HTTPS requests and non-2xx responses except the explicit disabled-OTA manifest response. WSS retries are logged separately. The counters alone cannot establish the cause of a failure. See the [Build 116 investigation](unlock-reliability.md). The existing firmware version string is preserved for OTA integration.
 
 Reports are authenticated and metadata is allowlisted. SSIDs, passwords, tokens, arbitrary request payloads and network addresses are not stored in events. Device-reported information is not independently verified hardware telemetry.
 
@@ -76,7 +76,7 @@ Updated firmware waits for an accepted heartbeat before polling for new commands
 
 GPIO26 remains LOW at boot, GPIO27 retains INPUT_PULLUP/debounce, and the 5000 ms ceiling and CLOSED-only unlock rules remain. Existing main cooldown stays unchanged, including its non-production, opt-in five-second bench cooldown measured from completion reporting. Production retains the existing thirty-second cooldown behavior.
 
-Debounced door changes after an accepted heartbeat and reconnect resynchronization are eligible on the next free network pass. A five-second periodic fallback covers failures. The same parsed acknowledgement (`HTTP 200`, `accepted: true`, no `ignored: true`) updates scheduling and the command gate. Failed, malformed or ignored acknowledgements close the gate; disconnects close it until another heartbeat is accepted. Result reporting remains possible while the new-command gate is closed. HTTP, TLS and reconnect work stay below the active-solenoid early return.
+Debounced door changes after an accepted heartbeat and reconnect resynchronization are eligible on the next free network pass. A five-second periodic fallback covers failures. The same parsed acknowledgement (`HTTP 200`, `accepted: true`, no `ignored: true`) updates scheduling and the command gate. Failed, malformed or ignored acknowledgements close the gate; disconnects close it until another heartbeat is accepted. Result reporting remains possible while the new-command gate is closed. The actuator loop defers HTTPS and reconnect work during a pulse. An established WSS session can send transitions on its own task.
 
 ## OTA integration
 
