@@ -51,18 +51,48 @@ export function freshDoor(r: Readiness, elapsed: number) {
 
 export function canUnlock(
   base: string, sample: Sample, access: Readiness, observedAt: number, current: number,
+  savedCommand?: Command | null,
 ) {
   const elapsed = Math.max(0, current - observedAt);
   const origin = base.replace(/\/$/, "");
   const enabled = origin === localBase || (trustedRemote(origin) && sample.value.lockerId === physicalId && access.unlockMode === "PHYSICAL");
-  return enabled && access.available && access.code === "READY" &&
+  const outputSafe = access.output
+    ? access.output.state === "INACTIVE" && elapsed < remainingBound(access, access.output.expiresAt)
+    : origin === localBase;
+  return enabled && access.available && access.code === "READY" && !access.retryAt && outputSafe &&
+    (!savedCommand || mayReplaceKey(savedCommand)) && access.commands.every(mayReplaceKey) &&
     elapsed < remainingBound(access, access.authorizationValidUntil) &&
     access.paymentState === "SUCCEEDED" && freshDoor(access, elapsed) === "CLOSED" &&
     liveReservationStatus(sample.value, Date.parse(access.serverNow) + elapsed) === "active";
 }
 
 export function mayReplaceKey(command: Command | null) {
-  return !!command && ["OUTPUT_PULSE_COMPLETED", "REJECTED", "FAILED", "EXPIRED"].includes(command.status);
+  return !!command && (
+    (command.status === "OUTCOME_UNKNOWN" && command.acknowledged === true) ||
+    ["OUTPUT_PULSE_COMPLETED", "REJECTED", "FAILED", "EXPIRED"].includes(command.status)
+  );
+}
+
+// Recovery is read-only. A failed lookup must not be treated as a missing
+// command, even when the concurrent readiness check succeeds.
+export async function readUnlockChecks(
+  readiness: () => Promise<Readiness | null>,
+  loadKey: () => Promise<string | null>,
+  lookup: (key: string) => Promise<Command | null>,
+) {
+  const [status, recovery] = await Promise.all([
+    readiness().then(access => ({ access, accessReceivedAt: performance.now() })),
+    loadKey().then(async key => ({ key, command: key ? await lookup(key) : null })),
+  ]);
+  return { ...status, ...recovery };
+}
+
+export function currentCommand(state: {
+  key: string | null; command: Command | null; access: Readiness | null;
+}) {
+  // Never present an older command's completion for a missing saved request.
+  const blocking = state.access?.commands.find(c => !mayReplaceKey(c));
+  return blocking ?? (state.key ? state.command : state.access?.commands[0]);
 }
 
 export async function requestOnce(

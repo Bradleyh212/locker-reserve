@@ -849,6 +849,9 @@ it('recovers acknowledged customer uncertainty without exposing administrator ev
   await pay(b);
   const id = (await unlock(b).expect(202)).body.commandId;
   h.advance(10001);
+  expect((await ready(b).expect(200)).body).toMatchObject({
+    available: false, commands: [{ commandId: id, status: 'OUTCOME_UNKNOWN', acknowledged: false }],
+  });
   await h
     .http()
     .post(`/v1/admin/devices/${h.deviceId}/commands/${id}/reconciliation`)
@@ -863,6 +866,15 @@ it('recovers acknowledged customer uncertainty without exposing administrator ev
   expect(view.status).toBe('OUTCOME_UNKNOWN');
   expect(view.acknowledged).toBe(true);
   expect(JSON.stringify(view)).not.toContain('Restricted');
+  expect((await ready(b).expect(200)).body.available).toBe(false);
+  h.advance(31000);
+  await h.heartbeat();
+  expect((await ready(b).expect(200)).body).toMatchObject({
+    available: true, code: 'READY',
+    commands: [{ commandId: id, status: 'OUTCOME_UNKNOWN', acknowledged: true }],
+  });
+  expect(await h.db.deviceCommand.count()).toBe(1);
+  expect((await unlock(b).expect(202)).body.commandId).not.toBe(id);
   await h.result(id).expect(200);
   await h.result(id).expect(200);
   await h.result(id, 'FAILED').expect(409);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { useFocusEffect } from "expo-router";
-import { canUnlock, parseCommand, parseReadiness, requestOnce, mayReplaceKey, nextAccessPoll, type Command, type Readiness } from "./live-access-contract";
+import { canUnlock, parseCommand, parseReadiness, requestOnce, currentCommand, readUnlockChecks, nextAccessPoll, type Command, type Readiness } from "./live-access-contract";
 import { exclusive, loadDraft, loadArchivedDraft, loadUnlockKey, liveCheckoutConfigured, requestOwned, saveUnlockKey } from "./live-hold-storage";
 import { parseSnapshot, uuid, type Draft } from "./live-hold-contract";
 import { presentationFor, readCurrentThenArchived, readKeyParts, rememberPresentation } from "./key-presentation";
@@ -27,15 +27,11 @@ async function readKey(id: string, publish: (sample: Sample) => void, knownDraft
       return { value, observedAt };
     }, async () => {
       try {
-        const [access, recovery] = await Promise.all([
-          requestOwned(draft, path + "/access", parseReadiness, { missing: true })
-            .then(access => ({ access, accessReceivedAt: performance.now() })),
-          loadUnlockKey(id).then(async key => ({
-            key, command: key ? await requestOwned(draft, path + "/unlock-requests", parseCommand,
-              { key, missing: true }) : null,
-          })),
-        ]);
-        return { ...access, ...recovery };
+        return await readUnlockChecks(
+          () => requestOwned(draft, path + "/access", parseReadiness, { missing: true }),
+          () => loadUnlockKey(id),
+          key => requestOwned(draft, path + "/unlock-requests", parseCommand, { key, missing: true }),
+        );
       } catch {
         return { access: null, accessReceivedAt: performance.now(), key: null, command: null };
       }
@@ -81,10 +77,12 @@ export function useLiveDigitalKey(id: string | undefined) {
         if (__DEV__ && opened.current !== null)
           console.info("My Locker · owned receipt (ms)", Math.round(performance.now() - opened.current));
       }, verifiedDraft.current);
-      if (generation.current === version) {
+      if (generation.current === version && token === next.ownerToken) {
         verifiedDraft.current = next.draft;
         publish(next);
-        setMessage(next.access ? "" : "Live access could not be verified.");
+        setMessage(!next.access ? "Cannot verify access or unlock status. Checking again…"
+          : next.key && !next.command && !currentCommand(next)
+            ? "Previous request unconfirmed. No automatic retry." : "");
         if (__DEV__ && opened.current !== null && next.access)
           console.info("My Locker · access checks (ms)", Math.round(performance.now() - opened.current));
         opened.current = null;
@@ -93,12 +91,12 @@ export function useLiveDigitalKey(id: string | undefined) {
       if (generation.current === version) {
         verifiedDraft.current = undefined;
         publish(null);
-        setMessage("Refresh unavailable. Showing the last verified reservation when available.");
+        setMessage("Cannot verify reservation or unlock status. Checking again…");
       }
     } finally {
       if (reading.current === version) reading.current = null;
     }
-  }, [id, present, publish]);
+  }, [id, present, publish, token]);
   useFocusEffect(useCallback(() => {
     if (!id) return;
     opened.current = performance.now();
@@ -119,13 +117,15 @@ export function useLiveDigitalKey(id: string | undefined) {
   }, [id, publish, refresh]));
 
   useEffect(() => {
-    void refresh();
-  }, [token, refresh]);
+    // A resume or focus event during a POST could not refresh at the time.
+    // Recheck the currently focused reservation once the write settles.
+    if (!sending) void refresh();
+  }, [sending, refresh]);
 
   useEffect(() => {
     const access = state?.access;
-    const command = state?.command ?? access?.commands[0];
     if (!state) return;
+    const command = currentCommand(state);
     const delay = nextAccessPoll(access, command, state.accessReceivedAt, performance.now());
     if (delay === undefined) return;
     const timer = setTimeout(() => void refresh(), delay);
@@ -137,18 +137,19 @@ export function useLiveDigitalKey(id: string | undefined) {
     const latest = current.current;
     if (!id || !latest || latest.reservation.value.id !== id || !liveCheckoutConfigured() ||
         !focused.current || !active.current || mutating.current) return;
-    const mostRecent = latest.command ?? latest.access?.commands[0];
-    const allowed = () => (!mostRecent || mayReplaceKey(mostRecent)) && focused.current && active.current &&
+    const allowed = () => focused.current && active.current &&
       latest.ownerToken === ownerAccessToken() && !!latest.access &&
       canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", latest.reservation,
-        latest.access, latest.observedAt, performance.now());
+        latest.access, latest.observedAt, performance.now(), latest.command);
     if (!allowed()) {
       setMessage("Access changed. Wait for the locker status to refresh.");
       void refresh();
       return;
     }
     mutating.current = true;
+    publish(null);
     setSending(true);
+    let posted = false;
     setMessage("");
     const version = ++generation.current;
     try {
@@ -159,6 +160,7 @@ export function useLiveDigitalKey(id: string | undefined) {
         const command = await requestOnce(latest.key, latest.command, () => saveUnlockKey(id),
           () => generation.current === version && allowed(), async (key) => {
             const postingAt = performance.now();
+            posted = true;
             const result = await requestOwned(latest.draft, path, parseCommand, { key, body: {} });
             if (!result) throw Error("Unlock outcome unavailable");
             if (process.env.EXPO_PUBLIC_UNLOCK_TIMING === "1")
@@ -168,17 +170,17 @@ export function useLiveDigitalKey(id: string | undefined) {
             if (generation.current === version) publish({ ...latest, key, access: null, command: result });
             return result;
           });
-        if (!command) setMessage("Locker access changed before the request was sent.");
+        if (!command && generation.current === version) setMessage("Locker access changed before the request was sent.");
       });
     } catch {
       if (generation.current === version) {
         publish(null);
-        setMessage("Unlock outcome could not be verified. Checking the saved request.");
+        setMessage(posted ? "Unlock unconfirmed. Checking the saved request…"
+          : "Request not sent. Rechecking access…");
       }
     } finally {
       mutating.current = false;
       setSending(false);
-      if (generation.current === version) void refresh();
     }
   }
   return {

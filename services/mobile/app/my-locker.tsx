@@ -1,7 +1,7 @@
 import { useHoldClock } from "../src/live-reservation-summary";
 import type { Sample } from "../src/live-payment";
 import { useLiveDigitalKey } from "../src/live-digital-key";
-import { canUnlock, freshDoor, mayReplaceKey, remainingBound, retryDelay, type Readiness } from "../src/live-access-contract";
+import { canUnlock, currentCommand, freshDoor, mayReplaceKey, remainingBound, retryDelay, type Readiness } from "../src/live-access-contract";
 import { liveCheckoutConfigured } from "../src/live-hold-storage";
 import { liveReservationStatus, receiptBooking, serverTime } from "../src/live-checkout-state";
 import { useSession } from "../src/session";
@@ -128,9 +128,9 @@ export default function MyLocker() {
   }, [bookingStart, bookingHours, liveReceipt]);
   // Include the render time when a response lands after its server deadline.
   const accessClock = Math.max(clock.monotonic, keyState?.verifiedAt ?? 0);
-  const traceCommand = keyState?.command ?? keyState?.access?.commands[0];
-  const traceId = traceCommand?.commandId;
-  const traceStatus = traceCommand?.status;
+  const command = keyState && currentCommand(keyState);
+  const traceId = command?.commandId;
+  const traceStatus = command?.status;
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_UNLOCK_TIMING === "1" && traceId)
       console.info("LockerReserve command feedback", { commandId: traceId, status: traceStatus,
@@ -157,13 +157,12 @@ export default function MyLocker() {
   const end = booking.start + booking.hours * hour;
 
   const access = digital.state?.access;
-  const command = digital.state?.command ?? access?.commands[0];
   const elapsed = digital.state ? Math.max(0, accessClock - digital.state.observedAt) : Infinity;
   const door = access ? freshDoor(access, elapsed) : "UNKNOWN";
   const receiving = !!command && !mayReplaceKey(command);
   const liveEnabled = !!(digital.state && access && liveCheckoutConfigured() && !digital.sending &&
-    !receiving && canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", digital.state.reservation,
-      access, digital.state.observedAt, accessClock));
+    canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", digital.state.reservation,
+      access, digital.state.observedAt, accessClock, digital.state.command));
   const enabled = isLive ? liveEnabled : status === "active" && mode === "demo";
 
   const demoFooter = (
@@ -224,7 +223,9 @@ export default function MyLocker() {
     PENDING: "Unlock request accepted",
     DELIVERY_ATTEMPTED: "Device delivery attempted",
     OUTPUT_PULSE_COMPLETED: "Device reported pulse completion",
-    OUTCOME_UNKNOWN: "Unlock outcome unknown. Contact support.",
+    OUTCOME_UNKNOWN: command?.acknowledged
+      ? "Previous unlock reviewed. Its outcome is still unknown."
+      : "Unlock outcome unknown. Contact support.",
     REJECTED: "Unlock request rejected",
     FAILED: "Unlock request failed",
     EXPIRED: "Unlock request expired",
@@ -234,7 +235,10 @@ export default function MyLocker() {
     : status === "upcoming" ? "Access opens at reservation start"
     : status !== "active" ? "Reservation is not eligible for access"
     : access?.code === "COOLDOWN" ? "Locker cooling down"
+    : !access ? "Checking locker access…"
+    : receiving && command.status === "OUTCOME_UNKNOWN" ? "Awaiting review"
     : receiving ? "Checking unlock outcome"
+    : outputActive ? "Waiting for locker to reset"
     : door === "OPEN" ? "Close the locker door"
     : door === "UNKNOWN" ? "Door status unverified"
     : "Locker access is unavailable";
@@ -253,7 +257,9 @@ export default function MyLocker() {
     </View>}
     <View style={{ height: 58 * Math.max(1, fontScale) }}>
       <Text numberOfLines={2} style={{ color: c.sub, fontSize: 13 }} accessibilityLiveRegion="polite">
-        {digital.message || (gestureCancelled ? "Slide canceled because locker access changed." :
+        {digital.message || (digital.sending ? "" :
+          command?.status === "OUTCOME_UNKNOWN" ? commandLabel.OUTCOME_UNKNOWN :
+          gestureCancelled ? "Slide canceled because locker access changed." :
           outputActive ? "Output observed active" :
           command ? commandLabel[command.status] ?? "Checking command status" : "")}
       </Text>

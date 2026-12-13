@@ -30,10 +30,11 @@ Choose **Settings → Connected API → Discover**. Only the device network used
 
 | Customer contract | Mobile behavior |
 |---|---|
+| GET /public/lockers/discovery | iOS requests discovery v2 independently of the reservation window. The private pin requires a matching authorized locker and a positive grant lifetime. Older API responses without a lifetime cannot show the pin. Coordinates stay in memory and are cleared on background, expiry or denial. |
 | GET /public/lockers/availability | Sends ISO startTime and endTime. Negotiates v2, then uses the inventory the server authorizes. Searches by building or locker code. Supports disconnected, timeout, empty and access-denied states. |
 | POST /public/reservations/hold; GET /public/reservations/recovery and /:id; POST /:id/cancel | The native app writes the ownership proof and creation UUID to SecureStore before creating a hold. Recovery preserves the original expiry. |
 | POST /public/payments/create-intent | The native checkout footer opens Stripe PaymentSheet on staging with a test publishable key. An authenticated reservation read establishes payment status. |
-| GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. Staging submission requires an eligible paid reservation and an enabled owner policy or an explicitly supervised pilot for the enrolled physical locker. |
+| GET /v1/customer/reservations/:id/access and customer unlock requests | My Locker verifies readiness and recovers command outcomes with GET. An acknowledged unknown outcome stays unknown. A new request requires fresh READY authorization and a new gesture or explicit confirmation. Staging submission requires an eligible paid reservation and an enabled owner policy or an explicitly supervised pilot for the enrolled physical locker. |
 
 The app keeps live receipts in SecureStore and retrieves their server state individually. It keeps demo reservations in AsyncStorage.
 
