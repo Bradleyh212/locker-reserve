@@ -10,6 +10,10 @@ This feature adds no automatic acknowledgement, command retry, physical activati
 
 ## Administrator operation
 
+In **Lockers → Manage → General**, choose **Review unresolved commands**. The dashboard reads the latest 50 unresolved records from `GET /v1/admin/devices/:deviceId/reliability`, including commands outside recent activity. Select one expired command and check its ID, timestamps and device report. If a command is still live, wait for the server to record its result or expiry and reload the history.
+
+The form requires fresh online, CLOSED and INACTIVE readings. These are additional dashboard checks. Physically inspect the locker, review outstanding work, enter the reason and supporting evidence, and confirm safety before choosing **Acknowledge uncertainty**. Selection changes clear the form. If the response is lost, check the audit history before taking further action. The dashboard never retries the submission automatically.
+
 `POST /v1/admin/devices/:deviceId/commands/:commandId/reconciliation` uses the existing administrator session cookie and additionally requires verified JWT claims `role: admin` and a nonempty `sub`. Device bearer credentials and customer credentials cannot authorize it. HTTP 200 returns the immutable `acknowledgement`, the current `commandOutcome`, and `unlockRequested: false`; it does not claim the device is ready.
 
 The JSON body has exactly these fields:
@@ -30,11 +34,28 @@ The separate `DeviceCommandReconciliation` row stores operator identity, server/
 
 ## Current readiness remains independent
 
-All unresolved **and unacknowledged** commands are counted across the device's full history, not only the newest or five visible recent commands. Acknowledging one does not acknowledge any other. Enqueue and delivery both refuse remaining historical blockers. The admin reliability endpoint separates `unresolvedCommands` from `acknowledgements`; the dashboard shows the unresolved count, historical outcome and operator acknowledgement separately, even when an older blocker is outside recent activity. No acknowledgement form is added to the dashboard in this change.
+The server counts unresolved **and unacknowledged** commands across the device's full history. Acknowledging one leaves the others unchanged. Enqueue and delivery both refuse remaining historical blockers. The reliability endpoint separates `unresolvedCommands` from `acknowledgements`. The dashboard shows the unresolved count, historical outcome and operator acknowledgement separately.
 
 After an acknowledgement, the device must provide an accepted heartbeat whose stored observation time is strictly later than the acknowledgement. Rejected timestamps, duplicate/decreasing diagnostics and retired boot sessions cannot refresh readiness. Merely reloading the dashboard or retrying acknowledgement cannot satisfy this condition. A stale sampled heartbeat received after review is insufficient.
 
-Existing CLOSED-only observation freshness, online/enabled/armed status, active locker, inactive output, server/device pulse ceilings and cooldown continue to apply. Firmware's accepted-heartbeat polling gate and no-networking-during-pulse behavior remain unchanged. A subsequent pulse requires a **separate explicit supervised request** after all gates pass. The acknowledged command remains expired and is excluded from delivery; acknowledgement never requeues it.
+Existing CLOSED-only observation freshness, online/enabled/armed status, active locker, inactive output, server/device pulse ceilings and cooldown continue to apply. The firmware requires an accepted heartbeat before polling. During a pulse the actuator loop defers HTTPS work while a separate WSS worker can send output transitions. A subsequent pulse requires a **separate explicit supervised request** after all gates pass. Reconciliation never requeues an expired command.
+
+## Interpreting an interrupted pulse on Build 116
+
+On 2026-12-13, the L-001 reliability export and operator report showed the following sequence. Times are UTC. The preceding two commands had paired ACTIVE and INACTIVE transitions about five seconds apart and an authenticated completion result.
+
+| Time | Observation |
+| --- | --- |
+| 05:10:55.700 | Command issued. The last accepted heartbeat observation was at 05:10:53.701. |
+| 05:10:58.635–58.717 | Delivery attempted, then ACTIVE applied. No matching INACTIVE edge appears in the export. |
+| 05:11:07.542 | Server observed expiry without a result. |
+| 05:11:10.904 | Authenticated `UNKNOWN` result with reason `INTERRUPTED_OR_NOT_STARTED`. |
+| 05:11:12.540 | Server marked the heartbeat stale. |
+| 05:17:55.189 | Server observed a POWERON boot after the operator restart. The command remained unresolved. |
+
+Build 116 (`e77b2b8`) journals the uncertain result before activation. It queues ACTIVE only after driver start succeeds. On normal cutoff it saves completion, and on observed Wi-Fi or reed interruption it saves FAILED. On boot it can post a pending result before its first accepted heartbeat, without replaying the pulse. The observed sequence strongly suggests a reset before the final journal write. A lost WSS message alone would not explain the recovered journal reason. The actual pulse duration remains unknown.
+
+The later POWERON describes the recovery boot. No accepted heartbeat establishes the reset reason at the original interruption. HTTP failures occurred both before and after the incident. The 12 communication failures and zero Wi-Fi disconnects in the recovery snapshot cover only that boot. To distinguish electrical from firmware causes, preserve any incident-time serial reset or panic output and power measurements. Keep the 12 V supply disconnected during bench diagnostics. Do not clear the journal or replay the command.
 
 Reconciliation, enqueue, delivery, result handling, heartbeat and expiry share the device row lock; operations touching a command lock device first, then command. This serializes concurrent review/enqueue/result races across API instances. If enqueue wins before review it sees the unresolved blocker; if review wins, enqueue waits for a new accepted heartbeat. Two simultaneous identical reviews produce one row and one event.
 

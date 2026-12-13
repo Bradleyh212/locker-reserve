@@ -5,6 +5,7 @@ import { X, ChevronDown } from "lucide-react";
 import { formatDateTime } from "../lib/ui";
 import DeviceStatus from "./DeviceStatus";
 import PulseFields from "./PulseFields";
+import CommandReview from "./CommandReview";
 import { statusLabel, readable, type Device } from "./device-model";
 import styles from "./devices.module.css";
 
@@ -29,7 +30,7 @@ export default function DeviceDrawer({
   busy: boolean;
   feedback: Feedback | null;
   clock: ClockSample | null;
-  revalidate: () => void;
+  revalidate: (force?: boolean) => void;
   pulse: (d: Device, form: HTMLFormElement) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -136,7 +137,7 @@ export default function DeviceDrawer({
         if (e.key !== "Tab") return;
         const controls = [
           ...e.currentTarget.querySelectorAll<HTMLElement>(
-            "button:enabled, input:enabled, select:enabled, summary, a[href]",
+            "button:enabled, input:enabled, textarea:enabled, select:enabled, summary, a[href]",
           ),
         ].filter(
           (el) => el.getClientRects().length && !el.matches(":disabled"),
@@ -289,6 +290,11 @@ export default function DeviceDrawer({
                 {feedback.text}
               </p>
             )}
+            <CommandReview
+              device={device}
+              disabled={busy || disconnected}
+              revalidate={revalidate}
+            />
             <section className={styles.history}>
               <h3>Recent activity</h3>
               {!!device.unresolvedCommandCount && (

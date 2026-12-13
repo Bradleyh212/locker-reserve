@@ -188,6 +188,17 @@
 .controls small {
   font-weight: 400;
 }
+.commandPicker {
+  margin: 8px 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.commandPicker select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.controls textarea {
+  resize: vertical;
+}
 .confirm {
   display: flex;
   align-items: baseline;
