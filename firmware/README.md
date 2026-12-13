@@ -72,7 +72,8 @@ No firmware upload or physical command is part of the automated verification.
 - Commands are consumed in NVS before activation. Duplicates/older commands,
   invalid targets, duration or expiry, unavailable storage and invalid TLS/API
   responses cannot start an output pulse. Pending reports block further polling.
-- No HTTP/TLS or NVS writes while the output is active. The loop ticks the shared
+- The actuator loop defers HTTPS and NVS writes while the output is active.
+  A separate WSS worker can send output transitions. The loop ticks the shared
   controller frequently. Observed Wi-Fi loss stops an active pulse and reports FAILED.
   API loss during an already-started pulse is not synchronously detectable: the
   local deadline still ends it. Result reporting retries after connectivity returns.
@@ -93,7 +94,8 @@ No firmware upload or physical command is part of the automated verification.
    remains UNKNOWN. Inspect before any next request.
 6. Verify 5001 ms is refused; automated boundary tests use fake outputs only.
 
-`tick()` is software-controlled, not an independent hardware cutoff. A wedged MCU,
+The main firmware requires a timed RMT waveform for every enabled build.
+The shared controller's `tick()` adds a software deadline. A wedged MCU,
 reset-time pin float or failed MOSFET requires hardware mitigation. Physical timing,
 coil heating/duty cycle and reset/brownout behavior still need bench verification.
 A reed contact cannot distinguish an open door from a disconnected wire; a shorted
@@ -125,6 +127,10 @@ Simulation: deadline reached; output inactive; door unknown
 
 Tests cover boot reset, pulse limits, no extension while busy, 32-bit clock wrap,
 late ticks, explicit stop, missing sensors, debounce and communication gaps.
+The [unlock reliability tests](test/unlock_reliability_test.cpp) use fake RMT,
+GPIO and NVS calls to exercise cutoff, interrupted pulses, reboot recovery and
+result retries. See the [Build 116 investigation](../docs/embedded/unlock-reliability.md)
+for the driver sequence and limits of this simulation.
 The 500/1000 ms demo values are simulation fixtures, not selected lock ratings.
 The simulator has no sensor adapter, so its door state stays UNKNOWN.
 

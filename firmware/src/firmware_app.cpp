@@ -13,6 +13,7 @@
 #include <esp_sntp.h>
 #include <sys/time.h>
 #include "../include/device_diagnostics.h"
+#include "../include/pulse_completion.h"
 #include "../include/locker.h"
 #include "../include/device_protocol.h"
 #include "../include/door_heartbeat.h"
@@ -26,11 +27,15 @@
 #include "../include/config.example.h"
 #endif
 
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
+// Every actuation-capable main build must use the finite RMT waveform.
+#define LOCKER_TIMED_OUTPUT (ACTUATION_ENABLED || SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE)
+#if LOCKER_TIMED_OUTPUT
 #include "../include/bench_pulse.h"
 #include "../include/bench_gpio_output.h"
 #include <driver/gpio.h>
-static_assert(!OTA_ENABLED || OTA_DASHBOARD_PROFILE, "Only dashboard OTA uses the timed output driver");
+#if OTA_ENABLED && !OTA_DASHBOARD_PROFILE
+#error Only dashboard OTA uses the timed output driver
+#endif
 #endif
 #include "../include/version.h"
 #include "../include/ota_update.h"
@@ -71,14 +76,16 @@ static_assert(
   "Set a validated maximum before enabling"
 );
 
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
+#if LOCKER_TIMED_OUTPUT
 locker::bench::GpioOutput output;
 #else
+static_assert(!ACTUATION_ENABLED, "Actuation requires the timed driver");
 class GpioOutput : public locker::LockOutput {
 public:
-  void setActive(bool active) override {
-    digitalWrite(OUTPUT_PIN, active ? HIGH : LOW);
-  }
+  bool healthy() const { return true; }
+  bool finish() const { return false; }
+  bool startPulse(std::uint32_t) override { return false; }
+  void setActive(bool) override { digitalWrite(OUTPUT_PIN, LOW); }
 };
 GpioOutput output;
 #endif
@@ -103,18 +110,12 @@ const char* resetReason() {
   }
 }
 
-bool storageReady = false;
+locker::CommandJournal journal;
+locker::LinkEvents linkEvents;
 
-String consumedId;
-String outcome;
-String outcomeReason;
-
-int64_t watermark = 0;
-
-bool pendingReport = false;
-bool reportBlocked = false;
-uint32_t reportLastAttempt = 0;
-uint32_t reportRetryDelay = 0;
+bool wifiReady() {
+  return WiFi.status() == WL_CONNECTED && !linkEvents.interrupted();
+}
 
 locker::DoorSensor sensor;
 // Best-effort diagnostic history only. Reports and authorization always use
@@ -150,28 +151,6 @@ String jsonString(cJSON* obj) {
   cJSON_Delete(obj);
 
   return result;
-}
-
-
-// --------------------------------------------------
-// Persistent command journal
-// --------------------------------------------------
-
-bool saveJournal() {
-  cJSON* j = cJSON_CreateObject();
-
-  cJSON_AddStringToObject(j, "id", consumedId.c_str());
-  cJSON_AddNumberToObject(j, "watermark", (double)watermark);
-  cJSON_AddStringToObject(j, "result", outcome.c_str());
-  cJSON_AddStringToObject(j, "reason", outcomeReason.c_str());
-  cJSON_AddBoolToObject(j, "pending", pendingReport);
-  cJSON_AddBoolToObject(j, "reportBlocked", reportBlocked);
-
-  String record = jsonString(j);
-
-  return storageReady &&
-        record.length() &&
-        prefs.putString("journal", record) == record.length();
 }
 
 
@@ -324,12 +303,16 @@ int request(
   }
 
   const uint32_t headersAt = millis();
+  const bool manifest = path == "/v1/device/firmware/next";
   if (
-    code == 200 &&
+    (code == 200 || (manifest && code == 403)) &&
     http.getSize() >= 0 &&
     http.getSize() <= 2048
   ) {
+    const int expected = http.getSize();
     response = http.getString();
+    if (!response.length() || response.length() != size_t(expected) || strlen(response.c_str()) != size_t(expected))
+      response = ""; // A partial body cannot authorize activation or clear a result.
   }
 
   const uint32_t bodyAt = millis();
@@ -340,12 +323,26 @@ int request(
       locker::live::workerStackFree.load());
   }
 #endif
+  if (code < 0) {
+    char detail[64]{};
+    Serial.printf("HTTP %s transport=%d tls=%d wifi=%d heap_low=%u largest_free=%u stack_low=%u\n",
+                  operation, code, client.lastError(detail, sizeof(detail)), int(WiFi.status()),
+                  ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+  }
   http.end();
   Serial.printf("HTTP %s status=%d duration_ms=%lu connect_ms=%lu headers_after_connect_ms=%lu body_ms=%lu\n",
     operation, code, (unsigned long)(millis() - started), (unsigned long)client.connectMs,
     (unsigned long)(headersAt - started - client.connectMs), (unsigned long)(bodyAt - headersAt));
 
-  return diagnostics.observeHttp(code);
+  bool otaClosed = false;
+  if (manifest && code == 403) {
+    cJSON* error = cJSON_ParseWithOpts(response.c_str(), nullptr, true);
+    otaClosed = error && locker::isClosedManifest(code, stringField(error, "message").c_str());
+    cJSON_Delete(error);
+    if (otaClosed) Serial.println("OTA window closed");
+    response = "";
+  }
+  return otaClosed ? code : diagnostics.observeHttp(code);
 }
 
 
@@ -403,7 +400,7 @@ void heartbeat(const locker::DoorSensor& snapshot) {
   cJSON_AddBoolToObject(
     b,
     "actuationEnabled",
-    ACTUATION_ENABLED && storageReady && !reportBlocked && !otaHealthGateOpen()
+    ACTUATION_ENABLED && output.healthy() && journal.ready && !journal.blocked && !otaHealthGateOpen()
   );
 
   cJSON_AddNumberToObject(
@@ -427,9 +424,9 @@ void heartbeat(const locker::DoorSensor& snapshot) {
     response
   );
 
-  cJSON* ack = code == 200 ? cJSON_Parse(response.c_str()) : nullptr;
+  cJSON* ack = code == 200 ? cJSON_ParseWithOpts(response.c_str(), nullptr, true) : nullptr;
   diagnostics.acknowledgeHeartbeat(code,
-    ack && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "accepted")),
+    wifiReady() && ack && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "accepted")),
     ack && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "ignored")));
   cJSON_Delete(ack);
 #if DEVICE_WSS_ENABLED
@@ -452,35 +449,22 @@ void heartbeat(const locker::DoorSensor& snapshot) {
 // --------------------------------------------------
 
 void report() {
-  // Never send an outcome that failed to reach durable storage.
-  if (!storageReady || reportBlocked ||
-      millis() - reportLastAttempt < reportRetryDelay) return;
-  reportLastAttempt = millis();
-  cJSON* b = cJSON_CreateObject();
-  cJSON_AddStringToObject(b, "result", outcome.c_str());
-  cJSON_AddStringToObject(b, "reason", outcomeReason.c_str());
+  char body[180];
+  const int n = snprintf(body, sizeof(body), R"({"result":"%s","reason":"%s"})",
+                         journal.result, journal.reason);
+  String payload(body);
+  String path = String("/v1/device/commands/") + journal.id + "/result";
   String response;
-  const int status = request("/v1/device/commands/" + consumedId + "/result", jsonString(b), response);
-  if (status == 200) {
-    // Require the API's explicit acknowledgment before clearing the journal.
-    cJSON* ack = cJSON_Parse(response.c_str());
-    const bool accepted = ack && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "accepted"));
-    cJSON_Delete(ack);
-    if (accepted) {
-      pendingReport = false;
-      reportRetryDelay = 0;
-      if (!saveJournal()) { pendingReport = true; storageReady = false; }
-      return;
-    }
-  }
-  Serial.printf("Command result HTTP %d; journal retained\n", status);
-  if (locker::protocol::terminalReportStatus(status)) {
-    reportBlocked = true;
-    if (!saveJournal()) storageReady = false;
-    Serial.println("RESULT REPORT BLOCKED: operator reconciliation required; no further commands");
-  } else {
-    reportRetryDelay = reportRetryDelay ? locker::protocol::nextRetryDelay(reportRetryDelay) : 2000;
-  }
+  int status = -1;
+  if (n > 0 && size_t(n) == payload.length() && path.length() == strlen("/v1/device/commands//result") + 36)
+    status = request(path, payload, response);
+  cJSON* ack = status == 200 ? cJSON_ParseWithOpts(response.c_str(), nullptr, true) : nullptr;
+  const bool accepted = ack && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "accepted")) &&
+    !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ack, "ignored"));
+  cJSON_Delete(ack);
+  journal.reported(status, accepted, millis());
+  Serial.printf("Command report status=%d accepted=%d pending=%d blocked=%d storage=%d\n",
+                status, accepted, journal.pending, journal.blocked, journal.ready);
 }
 
 
@@ -502,7 +486,7 @@ void readBenchPermit() {
       gettimeofday(&utc, nullptr);
       benchPermit.clear();
       if (!invalid && strcmp(line, "ARM ONE") == 0 && ACTUATION_ENABLED &&
-          WiFi.status() == WL_CONNECTED && storageReady && !pendingReport && !reportBlocked &&
+          wifiReady() && journal.ready && !journal.pending && !journal.blocked &&
           utc.tv_sec >= 1767225600 && doorAllowsPulse()) {
         benchPermit.arm(esp_timer_get_time() / 1000, utc.tv_sec * 1000LL + utc.tv_usec / 1000);
         Serial.printf("Bench armed for ONE new %d ms command; expires in 30 s\n", MAX_PULSE_MS);
@@ -532,7 +516,7 @@ void poll() {
     return;
   }
 
-  cJSON* b = cJSON_Parse(response.c_str());
+  cJSON* b = cJSON_ParseWithOpts(response.c_str(), nullptr, true);
 
   if (!b) {
     Serial.println("Command response JSON parse failed");
@@ -583,94 +567,41 @@ void poll() {
     duration->valueint > 0 && duration->valueint <= MAX_PULSE_MS;
   const int pulse = cJSON_IsNumber(duration) ? duration->valueint : 0;
   const char* rejection = locker::protocol::rejection(versionAndType, durationValid,
-    issued, expires, now, watermark, ACTUATION_ENABLED);
+    issued, expires, now, journal.watermark, ACTUATION_ENABLED);
   cJSON_Delete(b);
 
   // Never acknowledge malformed identities or commands intended for another device.
-  if (!addressed || !storageReady) {
+  if (!addressed || !journal.ready) {
     Serial.println("Command ignored: invalid target/identity or unavailable journal");
     return;
   }
-  if (id == consumedId) {
-    // Redelivery repeats the recorded result, never the physical pulse.
-    pendingReport = true;
-    if (!saveJournal()) storageReady = false;
+  if (!journal.consume(id.c_str(), issued, rejection)) {
+    if (!journal.ready) Serial.println("Journal consumption failed; output inhibited");
     return;
   }
-  if (rejection) {
-    consumedId = id;
-    outcome = "REJECTED";
-    outcomeReason = rejection;
-    pendingReport = true;
-    // Rejected timestamps (especially future timestamps) cannot advance replay protection.
-    if (!saveJournal()) storageReady = false;
-    return;
-  }
-
-  // Commit consumption before touching the output.
-  // Never replay across resets.
-
-  consumedId = id;
-
-  watermark = issued;
-
-  outcome = "UNKNOWN";
-
-  outcomeReason =
-    "INTERRUPTED_OR_NOT_STARTED";
-
-  pendingReport = true;
-
-  if (!saveJournal()) {
-    storageReady = false;
-    return;
-  }
-
-  if (
-    expires <=
-      (int64_t)time(nullptr) * 1000 +
-      1000 ||
-
-    WiFi.status() !=
-      WL_CONNECTED
-  ) {
-    outcome =
-      "REJECTED";
-
-    outcomeReason =
-      "EXPIRED_OR_OFFLINE_BEFORE_ACTIVATION";
-
-    if (!saveJournal()) {
-      storageReady = false;
-    }
-
+  if (expires <= (int64_t)time(nullptr) * 1000 + 1000 || !wifiReady()) {
+    journal.record("REJECTED", "EXPIRED_OR_OFFLINE_BEFORE_ACTIVATION");
     return;
   }
 
 #if SUPERVISED_USB_BENCH
   if (!benchPermit.consume(esp_timer_get_time() / 1000, issued, pulse, MAX_PULSE_MS)) {
-    outcome = "REJECTED";
-    outcomeReason = "BENCH_NOT_ARMED";
-    if (!saveJournal()) storageReady = false;
+    journal.record("REJECTED", "BENCH_NOT_ARMED");
     return;
   }
 #endif
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
+#if LOCKER_TIMED_OUTPUT
   if (!output.prepare()) {
     output.setActive(false);
-    outcome = "REJECTED";
-    outcomeReason = "PULSE_DRIVER_UNAVAILABLE";
-    if (!saveJournal()) storageReady = false;
+    journal.record("REJECTED", "PULSE_DRIVER_UNAVAILABLE");
     return;
   }
 #endif
   // Require a fresh stable CLOSED, independent of the historical display state.
-  if (WiFi.status() != WL_CONNECTED ||
+  if (!wifiReady() ||
       expires <= (int64_t)time(nullptr) * 1000 + 1000 || !doorAllowsPulse()) {
-    outcome = "REJECTED";
-    outcomeReason = "DOOR_NOT_CLOSED_OR_EXPIRED_OR_OFFLINE";
     output.setActive(false);
-    if (!saveJournal()) storageReady = false;
+    journal.record("REJECTED", "DOOR_NOT_CLOSED_OR_EXPIRED_OR_OFFLINE");
     return;
   }
 
@@ -682,29 +613,16 @@ void poll() {
       millis()
     );
 
-  if (
-    r !=
-    locker::PulseResult::Started
-  ) {
-    outcome =
-      "REJECTED";
-
-    outcomeReason =
-      "ACTUATOR_REJECTED";
-    if (r == locker::PulseResult::DriverError) {
-      outcome = "UNKNOWN";
-      outcomeReason = "DRIVER_START_UNCERTAIN";
-    }
-
-    if (!saveJournal()) {
-      storageReady = false;
-    }
-
+  if (r != locker::PulseResult::Started) {
+    if (r == locker::PulseResult::DriverError)
+      journal.record("UNKNOWN", "DRIVER_START_UNCERTAIN");
+    else
+      journal.record("REJECTED", "ACTUATOR_REJECTED");
     return;
   }
 
 #if DEVICE_WSS_ENABLED
-  locker::live::outputChanged(true);
+  locker::live::outputChanged(locker::live::captureOutput(true));
 #endif
   Serial.printf("Output pulse started command=%s at_ms=%lld\n", id.c_str(),
     static_cast<long long>(activationClock.tv_sec) * 1000 + activationClock.tv_usec / 1000);
@@ -716,7 +634,7 @@ void poll() {
 // --------------------------------------------------
 
 void begin() {
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
+#if LOCKER_TIMED_OUTPUT
   gpio_set_level(GPIO_NUM_26, 0);
 #endif
   digitalWrite(OUTPUT_PIN, LOW);
@@ -773,115 +691,19 @@ void begin() {
   }
   Serial.println(OTA_IMAGE_MARKER);
 #endif
-  // Persistent storage
-
-  storageReady =
-    prefs.begin(
-      COMMAND_JOURNAL_NAMESPACE,
-      false
-    );
-
-  Serial.print(
-    "Preferences storage: "
-  );
-
-  Serial.println(
-    storageReady
-      ? "READY"
-      : "FAILED"
-  );
-
-
-  if (
-    storageReady &&
-    prefs.isKey(
-      "journal"
-    )
-  ) {
-
-    cJSON* j =
-      cJSON_Parse(
-        prefs
-          .getString(
-            "journal"
-          )
-          .c_str()
-      );
-
-    cJSON* w =
-      j
-        ? cJSON_GetObjectItemCaseSensitive(
-            j,
-            "watermark"
-          )
-        : nullptr;
-
-    if (
-      !j ||
-      !cJSON_IsNumber(w)
-    ) {
-      storageReady =
-        false;
-    }
-    else {
-
-      reportBlocked = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "reportBlocked"));
-      if (reportBlocked) Serial.println("RESULT REPORT BLOCKED: persisted fault; reconcile before further commands");
-
-      consumedId =
-        stringField(
-          j,
-          "id"
-        );
-
-      watermark =
-        (int64_t)
-        w->valuedouble;
-
-      outcome =
-        stringField(
-          j,
-          "result"
-        );
-
-      outcomeReason =
-        stringField(
-          j,
-          "reason"
-        );
-
-      pendingReport =
-        cJSON_IsTrue(
-          cJSON_GetObjectItemCaseSensitive(
-            j,
-            "pending"
-          )
-        );
-
-      if (
-        consumedId.length() !=
-          36 ||
-
-        watermark < 0 ||
-
-        !outcome.length()
-      ) {
-        storageReady =
-          false;
-      }
-    }
-
-    if (j) {
-      cJSON_Delete(j);
-    }
-  }
-
+  // OTA keeps its Preferences handle. The command journal distinguishes a
+  // missing key from an NVS read error and bounds the record before parsing.
+  if (!prefs.begin(COMMAND_JOURNAL_NAMESPACE, false) || !journal.begin(COMMAND_JOURNAL_NAMESPACE))
+    Serial.println("Command journal unavailable or invalid; output inhibited");
+  else if (journal.id[0])
+    Serial.printf("Journal restored result=%s pending=%d blocked=%d\n",
+                  journal.result, journal.pending, journal.blocked);
 
   // Reed sensor initial state
 
   reedTransitions = xQueueCreate(16, sizeof(locker::DoorSensor));
 #if DEVICE_WSS_ENABLED
-  locker::live::start(doorSnapshot, bootId);
+  locker::live::start(doorSnapshot, bootId, linkEvents);
 #endif
   if (xTaskCreate(sampleDoorTask, "reed", 2048, nullptr, 2, nullptr) != pdPASS) {
     Serial.println("Reed sampler unavailable; contact UNKNOWN and output inhibited");
@@ -890,11 +712,17 @@ void begin() {
 #if OTA_ENABLED
   otaBegin({&prefs, request, []() -> uint32_t { return millis(); },
             []() { return actuator->outputState() == locker::OutputState::Inactive &&
-                          !pendingReport && !reportBlocked && diagnostics.heartbeatAccepted && doorAllowsPulse(); },
+                          !journal.pending && !journal.blocked && diagnostics.heartbeatAccepted && doorAllowsPulse(); },
             []() { heartbeat(doorSnapshot()); return diagnostics.heartbeatAccepted; }},
-           storageReady, false, false);
+           journal.ready, false, false);
 #endif
   Serial.println("Connecting to WiFi");
+  // Network callbacks only latch loss. The loop remains the sole actuator,
+  // journal, diagnostics and permit owner, including during rapid reconnect.
+  WiFi.onEvent([](WiFiEvent_t event) {
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED || event == ARDUINO_EVENT_WIFI_STA_LOST_IP)
+      linkEvents.lost();
+  });
   WiFi.mode(
     WIFI_STA
   );
@@ -1067,82 +895,49 @@ void begin() {
 
 void run() {
   otaCheckHealth();
-  diagnostics.observeWifi(WiFi.status() == WL_CONNECTED);
-
-
-  bool wasActive =
-    actuator
-      ->outputState() ==
-      locker::OutputState::Active;
-
-
-  const bool connectionLost = wasActive && WiFi.status() != WL_CONNECTED;
+  const bool interrupted = linkEvents.consume();
+  const bool online = WiFi.status() == WL_CONNECTED;
+  if (interrupted || !online) {
+    if (journal.pending && diagnostics.connected) journal.retryDelay = 0;
+    diagnostics.observeWifi(false);
+    doorHeartbeat.disconnected();
+  }
+  diagnostics.observeWifi(online);
+  const bool wasActive = actuator->outputState() == locker::OutputState::Active;
+  const bool connectionLost = wasActive && (interrupted || !online || !wifiReady());
   bool reedInterrupted = false;
-#if SUPERVISED_USB_BENCH || STAGING_USB_ACTUATION_TEST || OTA_DASHBOARD_PROFILE
+#if LOCKER_TIMED_OUTPUT
   const bool safeContact = doorAllowsPulse();
   reedInterrupted = wasActive && !safeContact;
 #endif
 #if SUPERVISED_USB_BENCH
-  if (WiFi.status() != WL_CONNECTED || !safeContact) benchPermit.clear();
+  if (interrupted || !wifiReady() || !safeContact) benchPermit.clear();
   if (!wasActive) readBenchPermit();
 #endif
-  if (connectionLost || reedInterrupted) actuator->stop();
-  actuator->tick(millis());
-
-
-  if (
-    wasActive
-  ) {
-
-    if (
-      actuator
-        ->outputState() ==
-        locker::OutputState::Inactive
-    ) {
-
+  if (wasActive) {
 #if DEVICE_WSS_ENABLED
-      locker::live::outputChanged(false);
+    locker::live::OutputEdge inactive{};
+    auto captureLow = [&]() { inactive = locker::live::captureOutput(false); };
+#else
+    auto captureLow = []() {};
 #endif
-      outcome =
-        (connectionLost || reedInterrupted) ? "FAILED" : "OUTPUT_PULSE_COMPLETED";
-
-      outcomeReason =
-        connectionLost ? "WIFI_LOST_DURING_PULSE" :
-        reedInterrupted ? "REED_INTERLOCK_DURING_PULSE" : "LOCAL_DEADLINE_REACHED";
-
-
-      if (
-        !saveJournal()
-      ) {
-
-        storageReady =
-          false;
-
-        outcome =
-          "UNKNOWN";
-
-        outcomeReason =
-          "RESULT_STORAGE_FAILED";
-      }
-
-
-      Serial.println(
-        "Output inactive; result recorded (not proof of latch state)"
-      );
+    if (locker::servicePulse(*actuator, output, journal, millis(),
+                             connectionLost, reedInterrupted, captureLow)) {
+#if DEVICE_WSS_ENABLED
+      locker::live::outputChanged(inactive);
+      locker::live::deferHandshake.store(false);
+#endif
+      Serial.printf("Output stopped saved=%d driver_ok=%d result=%s stack_low=%u heap_low=%u\n",
+                    journal.ready, output.healthy(), journal.ready ? journal.result : "UNCOMMITTED",
+                    unsigned(uxTaskGetStackHighWaterMark(nullptr)), ESP.getMinFreeHeap());
     }
-
-
-    // No HTTP, TLS, reconnect
-    // or storage operations
-    // while output is active.
-
     delay(1);
-
     return;
   }
 
-
-  // --------------------------------------------------
+#if LOCKER_TIMED_OUTPUT
+  output.drainStopped(millis());
+#endif
   // Drain a bounded number per pass and only with output inactive. Sequence
   // gaps identify diagnostic entries dropped during a long network operation.
   locker::DoorSensor event;
@@ -1188,8 +983,8 @@ void run() {
   // --------------------------------------------------
 
   const uint32_t now = millis();
-  if (locker::live::resultDue(pendingReport, storageReady, reportBlocked,
-                             now - reportLastAttempt, reportRetryDelay)) {
+  if (locker::live::resultDue(journal.pending, journal.ready, journal.blocked,
+                             now - journal.lastAttempt, journal.retryDelay)) {
     report();
     return;
   }
@@ -1198,7 +993,7 @@ void run() {
   if (doorHeartbeat.due(snapshot.observation(snapshotNow), snapshotNow)) {
     heartbeat(snapshot);
     otaMarkHealthy(diagnostics.heartbeatAccepted && doorSnapshot().fresh(millis()),
-                   storageReady, WiFi.status() == WL_CONNECTED, time(nullptr) >= 1767225600);
+                   journal.ready, WiFi.status() == WL_CONNECTED, time(nullptr) >= 1767225600);
     // Give a transition captured during the POST priority over starting a
     // second blocking operation. Periodic retries alone must not starve polls.
     const auto latest = doorSnapshot();
@@ -1218,14 +1013,22 @@ void run() {
   liveConnected = locker::live::connected.load();
   hinted = locker::live::wake.exchange(false);
 #endif
-  if (!pendingReport && !reportBlocked &&
+  if (wifiReady() && output.healthy() && diagnostics.canPoll(journal.ready) &&
+      !otaHealthGateOpen() && !journal.pending && !journal.blocked &&
       locker::live::pollDue(millis() - lastPoll, liveConnected, false, hinted)) {
     lastPoll = millis();
-    if (diagnostics.canPoll(storageReady) && !otaHealthGateOpen()) poll();
+#if DEVICE_WSS_ENABLED
+    locker::live::deferHandshake.store(true);
+#endif
+    poll();
+#if DEVICE_WSS_ENABLED
+    if (actuator->outputState() == locker::OutputState::Inactive)
+      locker::live::deferHandshake.store(false);
+#endif
   }
 
-  if (!otaHealthGateOpen() && actuator->outputState() == locker::OutputState::Inactive)
-    otaPoll(storageReady, pendingReport || reportBlocked, WiFi.status() == WL_CONNECTED,
+  if (wifiReady() && !otaHealthGateOpen() && actuator->outputState() == locker::OutputState::Inactive)
+    otaPoll(journal.ready, journal.pending || journal.blocked, WiFi.status() == WL_CONNECTED,
             time(nullptr) >= 1767225600
 #if DEVICE_WSS_ENABLED
             , locker::live::firmwareHint.exchange(false)

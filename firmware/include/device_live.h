@@ -4,6 +4,8 @@
 #include <esp_transport_ws.h>
 #include <sys/time.h>
 #include "device_live_tls.h"
+#include "device_diagnostics.h"
+#include "live_poll.h"
 #include "door_sensor.h"
 #include "observation_clock.h"
 
@@ -11,6 +13,8 @@
 // the command loop consumes a hint and still runs every existing HTTPS check.
 namespace locker::live {
 inline std::atomic<bool> connected{false}, wake{false}, firmwareHint{false};
+inline const LinkEvents* link = nullptr;
+inline std::atomic<bool> deferHandshake{false};
 inline std::atomic<unsigned> workerStackFree{0};
 inline std::atomic<unsigned> sent{0}, accepted{0}, rejected{0}, serverCoalesced{0}, queueFull{0};
 struct OutputEdge { int64_t at; uint32_t sequence; bool active; };
@@ -18,10 +22,12 @@ inline QueueHandle_t outputs = nullptr;
 inline uint32_t outputSequence = 0; // Only the actuator loop produces output edges.
 inline std::atomic<unsigned> outputLost{0}, outputReceived{0}, outputApplied{0},
   outputHistorical{0}, outputDuplicates{0}, outputRejected{0};
-inline void outputChanged(bool active) {
+inline OutputEdge captureOutput(bool active) {
   timeval wall{};
   gettimeofday(&wall, nullptr);
-  OutputEdge edge{int64_t(wall.tv_sec) * 1000 + wall.tv_usec / 1000, ++outputSequence, active};
+  return {int64_t(wall.tv_sec) * 1000 + wall.tv_usec / 1000, ++outputSequence, active};
+}
+inline void outputChanged(const OutputEdge& edge) {
   if (!outputs || xQueueSend(outputs, &edge, 0) != pdTRUE) ++outputLost;
 }
 struct DoorFrame { int64_t at; uint32_t capturedAt; DoorState state; };
@@ -57,14 +63,14 @@ inline bool sendSample(esp_transport_handle_t ws, const DoorFrame& sample, bool 
   ++sent;
   return true;
 }
-inline const char* runSession(esp_transport_handle_t ws) {
+inline const char* runSession(esp_transport_handle_t ws, uint32_t generation) {
   uint32_t lastRead = millis();
   uint32_t pendingSequence = 0, sentAt = 0;
   bool serverAcceptsOutput = false, v2 = false;
   auto initial = capture(snapshot());
   auto reportedDoor = initial.state;
   if (!sendSample(ws, initial, false)) return "initial_send";
-  while (WiFi.status() == WL_CONNECTED) {
+  while (WiFi.status() == WL_CONNECTED && link->generation() == generation) {
     if (millis() - lastRead >= 35000) return "read_idle";
     workerStackFree.store(uxTaskGetStackHighWaterMark(nullptr));
     OutputEdge edge;
@@ -95,17 +101,21 @@ inline const char* runSession(esp_transport_handle_t ws) {
     if (ready < 0) return "poll_error";
     if (ready > 0) {
       char buf[24];
-      const int n = esp_transport_read(ws, buf, sizeof(buf), 500);
+      const int first = esp_transport_read(ws, buf, sizeof(buf), 500);
       const auto opcode = esp_transport_ws_get_read_opcode(ws);
       if (opcode == WS_TRANSPORT_OPCODES_CLOSE) return "peer_close";
-      if (n < 0) return "read_error";
-      lastRead = millis();
-      if (opcode == WS_TRANSPORT_OPCODES_TEXT && esp_transport_ws_get_fin_flag(ws) &&
-          esp_transport_ws_get_read_payload_len(ws) == n) {
+      if (first < 0) return "read_error";
+      lastRead = millis(); // IDF also returns zero after servicing a ping.
+      if (opcode == WS_TRANSPORT_OPCODES_TEXT && esp_transport_ws_get_fin_flag(ws)) {
+        const int n = esp_transport_ws_get_read_payload_len(ws);
+        if (!completeText(buf, first, n, [&](char* dst, int size) {
+              const uint32_t elapsed = millis() - lastRead;
+              return elapsed >= 500 ? -1 : esp_transport_read(ws, dst, size, 500 - elapsed);
+            })) return "incomplete_text";
         char ack[16];
         const int ackLen = snprintf(ack, sizeof(ack), v2 ? ":%lu" : "out:%lu", (unsigned long)pendingSequence);
         const bool taggedAck = v2 && n == ackLen + 5 && !memcmp(buf, "out:", 4) &&
-          memcmp(buf + 5, ack, ackLen) == 0 && strchr("ahdr", buf[4]);
+          memcmp(buf + 5, ack, ackLen) == 0 && buf[4] && strchr("ahdr", buf[4]);
         const bool legacyAck = !v2 && n == ackLen && !memcmp(buf, ack, n);
         if (pendingSequence && (taggedAck || legacyAck)) {
           ++outputReceived;
@@ -149,7 +159,11 @@ inline void worker(void*) {
   const String headers = String("Authorization: Bearer ") + DEVICE_TOKEN + "\r\nX-Locker-Output: 1\r\nX-Locker-Observation: 2\r\n";
   uint32_t backoff = 1000;
   for (;;) {
-    if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1767225600) { vTaskDelay(pdMS_TO_TICKS(500)); continue; }
+    if (deferHandshake.load() || WiFi.status() != WL_CONNECTED || time(nullptr) < 1767225600) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+    const auto generation = link->generation();
     auto tls = esp_transport_ssl_init();
     auto ws = tls ? esp_transport_ws_init(tls) : nullptr;
     if (ws) {
@@ -165,7 +179,7 @@ inline void worker(void*) {
         wake.store(true);
         const uint32_t started = millis();
         Serial.println("WSS connected");
-        const char* reason = runSession(ws);
+        const char* reason = runSession(ws, generation);
         connected.store(false);
         const uint32_t duration = millis() - started;
         Serial.printf("WSS disconnected reason=%s session_ms=%lu\n", reason, (unsigned long)duration);
@@ -183,11 +197,19 @@ inline void worker(void*) {
       Serial.println("WSS transport allocation failed");
     }
     if (tls) esp_transport_destroy(tls);
-    vTaskDelay(pdMS_TO_TICKS(backoff + esp_random() % 500));
-    backoff = backoff < 16000 ? backoff * 2 : 30000;
+    const uint32_t wait = backoff + esp_random() % 500;
+    const uint32_t since = millis();
+    Serial.printf("WSS retry_ms=%lu heap_low=%u largest_free=%u stack_low=%u\n",
+                  (unsigned long)wait, ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(),
+                  unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    // A genuine link change invalidates the old socket and retry delay.
+    while (link->generation() == generation && millis() - since < wait)
+      vTaskDelay(pdMS_TO_TICKS(100));
+    backoff = link->generation() == generation ? nextBackoff(backoff) : 1000;
   }
 }
-inline void start(DoorSensor (*read)(), const char* bootId) {
+inline void start(DoorSensor (*read)(), const char* bootId, const LinkEvents& events) {
+  link = &events;
   snapshot = read;
   boot = bootId;
   edges = xQueueCreate(1, sizeof(DoorFrame));
