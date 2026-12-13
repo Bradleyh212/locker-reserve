@@ -11,7 +11,11 @@ import {
 } from "react-native";
 import MapView, { type LatLng } from "react-native-maps";
 import { useSession } from "./session";
-import { liveTestLockerConfigured } from "./live-hold-storage";
+import { fetch as expoFetch } from "expo/fetch";
+import { useOwnerSession } from "./owner-session";
+import { usePrototypeInvite } from "./prototype-invite";
+import { discoverPrivatePoint, privateMapPoint, validPoint } from "./private-map";
+import { liveTestLockerConfigured, localCustomerAccess } from "./live-hold-storage";
 import * as Location from "expo-location";
 import * as SecureStore from "expo-secure-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -47,19 +51,19 @@ const places = [
 ];
 
 const storageKey = "lockerreserve.private-test-location.v1";
-const privateMap = __DEV__ && liveTestLockerConfigured();
+const debugLocation = __DEV__ && liveTestLockerConfigured();
 const localOnly = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
 async function privateLocation() {
   const legacy = await AsyncStorage.getItem(storageKey);
-  const saved = privateMap ? await SecureStore.getItemAsync(storageKey, localOnly) : null;
+  const saved = await SecureStore.getItemAsync(storageKey, localOnly);
   if (legacy !== null) {
-    if (privateMap && saved === null) {
+    if (saved === null) {
       await SecureStore.setItemAsync(storageKey, legacy, localOnly);
     }
     await AsyncStorage.removeItem(storageKey);
   }
-  return privateMap ? saved ?? legacy : null;
+  return saved ?? legacy;
 }
 
 function LockerPin({ color }: { color: string }) {
@@ -68,17 +72,6 @@ function LockerPin({ color }: { color: string }) {
     alignItems: "center", justifyContent: "center" }}>
     <MapPin size={26} color="white" />
   </View>;
-}
-
-function validPoint(value: unknown): value is LatLng {
-  if (!value || typeof value !== "object") return false;
-  const p = value as LatLng;
-  return (
-    Number.isFinite(p.latitude) &&
-    Number.isFinite(p.longitude) &&
-    Math.abs(p.latitude) <= 90 &&
-    Math.abs(p.longitude) <= 180
-  );
 }
 
 const mapCenterKey = "lockerreserve.last-map-center.v1";
@@ -107,7 +100,8 @@ export function NativeCampusMap({
   const insets = useSafeAreaInsets();
   const { mode, changeMode, liveAvailability } = useSession();
   const physicalLocker = liveAvailability.rows.find((locker) => locker.id === testLockerId);
-  const showPrototype = privateMap && (!!physicalLocker || liveAvailability.prototypeVisible);
+  const { token } = useOwnerSession();
+  const invite = usePrototypeInvite();
   const physicalState = availabilityState(testLockerId, liveAvailability.rows, liveAvailability.known, liveAvailability.owned);
   const physicalName = physicalLocker ? lockerDisplayCode(physicalLocker) : "Private prototype locker";
   const map = useRef<MapView>(null);
@@ -123,7 +117,33 @@ export function NativeCampusMap({
     AppState.currentState !== "background" &&
     AppState.currentState !== "inactive"
   );
-  const [home, setHome] = useState<LatLng | null>(null);
+  const [localHome, setHome] = useState<LatLng | null>(null);
+  const discoveryKey = active && foreground && mode === "live" && physicalLocker
+    ? liveAvailability.discoveryKey : null;
+  const [discovery, setDiscovery] = useState<{ key: string; point: LatLng } | null>(null);
+  if (discovery && discovery.key !== discoveryKey) setDiscovery(null);
+
+  // Refresh alongside each new availability row without delaying List or recovery.
+  useEffect(() => {
+    if (!discoveryKey || !physicalLocker) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      controller.abort();
+      setDiscovery(null);
+    }, 7500);
+    void discoverPrivatePoint(process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
+      controller.signal, expoFetch, invite, token).catch(() => null).then(point => {
+      clearTimeout(timeout);
+      if (!controller.signal.aborted)
+        setDiscovery(point ? { key: discoveryKey, point } : null);
+    });
+    return () => { clearTimeout(timeout); controller.abort(); };
+  }, [discoveryKey, physicalLocker, invite, token]);
+
+  const canEditLocation = debugLocation && !!physicalLocker && (localCustomerAccess() || !!discoveryKey);
+  const home = privateMapPoint(!!discoveryKey, physicalLocker?.id,
+    discovery?.key === discoveryKey ? discovery.point : null, canEditLocation, localHome);
+  const showPrototype = !!home;
   const [mapReady, setMapReady] = useState(false);
   const [moving, setMoving] = useState(false);
   const [cameraRevision, setCameraRevision] = useState(0);
@@ -140,7 +160,7 @@ export function NativeCampusMap({
     let alive = true;
     const points = [
       ...(showDemo ? places.map(p => ({ ...p, physical: false })) : []),
-      ...(showPrototype && home ? [{
+      ...(home ? [{
         name: testLockerLocation, coordinate: home, physical: true,
       }] : []),
     ];
@@ -162,7 +182,7 @@ export function NativeCampusMap({
     }
     void project(0);
     return () => { alive = false; if (retry !== undefined) clearTimeout(retry); };
-  }, [active, mapReady, moving, cameraRevision, home, showDemo, showPrototype]);
+  }, [active, mapReady, moving, cameraRevision, home, showDemo]);
 
   const visiblePins = active && mapReady && !moving &&
     projection?.revision === cameraRevision && projection.home === home &&
@@ -217,6 +237,11 @@ export function NativeCampusMap({
   useEffect(() => {
     let alive = true;
 
+    if (!debugLocation) {
+      // Remove legacy plaintext without reading a debug coordinate in Release.
+      void AsyncStorage.removeItem(storageKey).catch(() => {});
+      return;
+    }
     privateLocation()
       .then((raw) => {
         const point: unknown = raw ? JSON.parse(raw) : null;
@@ -336,7 +361,7 @@ export function NativeCampusMap({
   }
 
   async function saveHome() {
-    if (!showPrototype || !granted || saving) return;
+    if (!canEditLocation || !granted || saving) return;
     setSaving(true);
 
     try {
@@ -381,7 +406,7 @@ export function NativeCampusMap({
       "Save your current position as the physical prototype location. This does not activate hardware.",
       [
         { text: "Cancel", style: "cancel" },
-        ...(home ? [{
+        ...(localHome ? [{
           text: "Remove location",
           style: "destructive" as const,
           onPress: () => void removeHome(),
@@ -548,7 +573,7 @@ export function NativeCampusMap({
           <GraduationCap size={22} color="#8F001A" />
         </Pressable>
 
-        {showPrototype && homeReady && granted && (
+        {canEditLocation && homeReady && granted && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Set private test locker location"
