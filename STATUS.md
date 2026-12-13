@@ -1,5 +1,11 @@
 # LockerReserve status
 
+## iOS private map fix on 67c1a22
+
+The operator confirmed owner authentication over LTE, L-001 in List and a successful reservation on a standalone iPhone. Map omitted L-001. The local fix uses authenticated discovery coordinates while the availability grant is current. A recovered receipt alone cannot display the pin.
+
+Mobile unit tests passed (46/46), along with lint, TypeScript and a production iOS bundle export. Pending signed iPhone verification includes Map/List color agreement when unavailable, GPS recentering, and pin removal after logout, expiry or revocation. No deployment or physical validation of the fix yet.
+
 ## Deployed and physically reported
 
 Protected main `e77b2b8` includes PR #38. The operator reported 26 successful Mac verification stages, 18 applied migrations and dashboard-controlled installation of Build 116. The operator also reported synchronized GPIO/output indication, responsive door status, private Map and List discovery, working mobile Stripe checkout and digital key, and a supervised customer unlock.
