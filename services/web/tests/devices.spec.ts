@@ -1097,3 +1097,157 @@ test("shows only reported installation progress and timestamped management activ
   await expect(dialog.getByText("Current update · VALIDATING")).toBeVisible();
   await expect(dialog.getByRole("button",{name:"Approve installation"})).toBeDisabled();
 });
+
+const expired = {
+  id: "older-than-recent",
+  issuedAt: "2026-11-06T15:00:00Z",
+  expiresAt: "2026-11-06T15:00:10Z",
+  result: null as string | null,
+};
+const interrupted = { ...expired, id: "c0", result: "UNKNOWN" };
+
+async function reviewFixture(page: Page, rows = [interrupted, expired], outputFresh = true) {
+  const device = {
+    ...fixture(1),
+    unresolvedCommandCount: rows.length,
+    snapshotAtMs: Date.parse(when),
+    doorFresh: true,
+    outputFresh,
+    unlock: { ...fixture(1).unlock, allowed: false, blockedReason: "Review required" },
+    commands: fixture(1).commands.map((c) =>
+      rows.some((row) => row.id === c.id)
+        ? { ...c, status: "UNKNOWN", resultReason: "INTERRUPTED_OR_NOT_STARTED" }
+        : { ...c, status: "OUTPUT_PULSE_COMPLETED" },
+    ),
+  };
+  const state = await setup(page, [device]);
+  const base = "/v1/admin/devices/" + device.id;
+  await page.route("**" + base + "/reliability", (route) =>
+    route.fulfill({ json: { unresolvedCommands: rows } }),
+  );
+  await page.goto("/lockers");
+  await manage(page).click();
+  const panel = page.getByRole("region", { name: "Command reconciliation" });
+  await panel.getByRole("button", { name: "Review unresolved commands" }).click();
+  return { panel, state, device, base };
+}
+
+test("reconciliation withholds the form when the output observation is stale", async ({ page }) => {
+  const { panel, state } = await reviewFixture(page, [interrupted], false);
+  await panel.getByRole("combobox").selectOption(interrupted.id);
+  await expect(panel.getByText(/Waiting for fresh CLOSED and INACTIVE/)).toBeVisible();
+  await expect(panel.getByRole("checkbox")).toHaveCount(0);
+  expect(state.posts).toEqual([]);
+});
+
+test("reconciliation resets physical review when switching commands", async ({ page }) => {
+  const { panel, state } = await reviewFixture(page);
+  const choose = panel.getByLabel("Expired command");
+  await choose.selectOption(interrupted.id);
+  await expect(panel.getByText(/Interrupted or not started/)).toBeVisible();
+  await panel.getByLabel(/Reason/).fill("Inspected after interruption");
+  await panel.getByRole("checkbox").check();
+  await choose.selectOption(expired.id);
+  await expect(panel.getByLabel(/Reason/)).toHaveValue("");
+  await expect(panel.getByRole("checkbox")).not.toBeChecked();
+  expect(state.posts).toEqual([]);
+});
+
+test("reconciliation requires physical review and preserves the heartbeat gate", async ({ page }) => {
+  const writes: unknown[] = [];
+  const { panel, state, device, base } = await reviewFixture(page, [expired]);
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/reconciliation", async (route) => {
+    const req = route.request();
+    writes.push([req.method(), new URL(req.url()).pathname, req.postDataJSON()]);
+    await wait;
+    device.unresolvedCommandCount = 0;
+    device.unlock.blockedReason = "Waiting for an accepted heartbeat after operator acknowledgement";
+    return route.fulfill({
+      json: {
+        acknowledgement: { commandId: expired.id, deviceId: device.id },
+        commandOutcome: null,
+        unlockRequested: false,
+      },
+    });
+  });
+  const choose = panel.getByLabel("Expired command");
+  const reason = panel.getByLabel(/Reason/);
+  const evidence = panel.getByLabel(/Evidence/);
+  const safety = panel.getByRole("checkbox");
+  const submit = panel.getByRole("button", { name: "Acknowledge uncertainty" });
+  await choose.selectOption(expired.id);
+  await expect(reason).toHaveValue("");
+  await expect(safety).not.toBeChecked();
+  await expect(panel.getByText(/No device result/)).toBeVisible();
+  await expect(reason).toHaveAttribute("maxlength", "500");
+  await expect(evidence).toHaveAttribute("maxlength", "2000");
+  await reason.fill("   short     ");
+  await evidence.fill("   Inspected the latch and confirmed idle output.  ");
+  await safety.check();
+  await submit.click();
+  await expect(page.getByText(/at least 10 characters/)).toBeVisible();
+  await reason.fill("  Missing device report  ");
+  await safety.uncheck();
+  await submit.click();
+  expect(writes).toEqual([]);
+  await safety.check();
+  await submit.click();
+  await expect(panel.getByRole("button", { name: "Recording…" })).toBeDisabled();
+  release();
+  await expect(page.getByText(/Acknowledgement recorded\. Outcome preserved/)).toBeVisible();
+  await expect(page.getByText(/Waiting for an accepted heartbeat after/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send unlock pulse" })).toHaveCount(0);
+  expect(writes).toEqual([
+    [
+      "POST",
+      base + "/commands/" + expired.id + "/reconciliation",
+      {
+        physicalSafetyConfirmed: true,
+        reason: "Missing device report",
+        evidence: "Inspected the latch and confirmed idle output.",
+      },
+    ],
+  ]);
+  expect(state.posts).toEqual([]);
+});
+
+test("reconciliation blocks a live command and excludes known outcomes", async ({ page }) => {
+  const rows = [interrupted, { ...expired, expiresAt: "2026-11-06T15:30:10Z" }];
+  const { panel, state } = await reviewFixture(page, rows);
+  await expect(page.getByText(/command may still be live/)).toBeVisible();
+  await expect(panel.getByRole("combobox")).toHaveCount(0);
+  rows[1] = { ...expired, result: "FAILED" };
+  await panel.getByRole("button", { name: "Review unresolved commands" }).click();
+  await expect(panel.getByRole("option")).toHaveCount(2);
+  await expect(panel.getByRole("option", { name: /older-than-recent/ })).toHaveCount(0);
+  expect(state.posts).toEqual([]);
+});
+
+for (const status of [409, 503, 200]) {
+  test(
+    "reconciliation resets after HTTP " + status + " without repeating a request",
+    async ({ page }) => {
+      const { panel, state, base } = await reviewFixture(page, [interrupted]);
+      let attempts = 0;
+      await page.route("**" + base + "/commands/c0/reconciliation", (route) => {
+        attempts++;
+        return route.fulfill({ status, json: {} });
+      });
+      await panel.getByRole("combobox").selectOption(interrupted.id);
+      await panel.getByLabel(/Reason/).fill("Review after interruption");
+      await panel.getByLabel(/Evidence/).fill("Physical inspection completed");
+      await panel.getByRole("checkbox").check();
+      await panel.getByRole("button", { name: "Acknowledge uncertainty" }).click();
+      await expect(
+        page.getByText(status === 409 ? /history changed/ : /Acknowledgement unconfirmed/),
+      ).toBeVisible();
+      await expect(panel.getByRole("checkbox")).toHaveCount(0);
+      expect(attempts).toBe(1);
+      expect(state.posts).toEqual([]);
+    },
+  );
+}
