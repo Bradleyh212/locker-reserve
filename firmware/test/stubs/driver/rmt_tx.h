@@ -18,8 +18,14 @@ namespace mock {
 inline rmt_tx_event_callbacks_t callbacks{};
 inline void* context;
 inline size_t symbols = 0;
-inline bool missingEvent = false, shortEvent = false;
 inline int channel, encoder, starts = 0, drains = 0, releases = 0;
+inline bool missingEvent = false, shortEvent = false, eventSent = false;
+inline void deliverDone() {
+  assert(!eventSent);
+  eventSent = true;
+  const rmt_tx_done_event_data_t event{symbols - (shortEvent ? 1U : 0U)};
+  assert(!callbacks.on_trans_done(&channel, &event, context));
+}
 inline bool inFlight = false, timeout = false, disableError = false;
 }
 inline int rmt_new_tx_channel(const rmt_tx_channel_config_t* cfg, rmt_channel_handle_t* handle) {
@@ -40,6 +46,7 @@ inline int rmt_enable(rmt_channel_handle_t) { return ESP_OK; }
 inline int rmt_transmit(rmt_channel_handle_t, rmt_encoder_handle_t, const rmt_symbol_word_t* data,
                         size_t bytes, const rmt_transmit_config_t* cfg) {
   assert(!mock::inFlight && !cfg->loop_count && !cfg->flags.eot_level && cfg->flags.queue_nonblocking);
+  mock::eventSent = false;
   mock::symbols = bytes / sizeof(*data) + 1;
   unsigned ticks = 0;
   for (size_t i = 0; i < bytes / sizeof(*data); ++i) ticks += data[i].duration0 + data[i].duration1;
@@ -52,10 +59,7 @@ inline int rmt_tx_wait_all_done(rmt_channel_handle_t, int timeout) {
   assert(!mock::routed && mock::inFlight && timeout > 0 && timeout <= 20);
   ++mock::drains;
   if (mock::timeout) return -1;
-  if (!mock::missingEvent) {
-    const rmt_tx_done_event_data_t event{mock::symbols - (mock::shortEvent ? 1U : 0U)};
-    assert(!mock::callbacks.on_trans_done(&mock::channel, &event, mock::context));
-  }
+  if (!mock::missingEvent && !mock::eventSent) mock::deliverDone();
   mock::inFlight = false;
   return ESP_OK;
 }

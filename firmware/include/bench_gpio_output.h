@@ -62,8 +62,10 @@ class GpioOutput final : public LockOutput {
   }
 
   // Classic ESP32 IDF 5.5.5 can spin in a critical section if rmt_disable
-  // races the TX-done ISR. Only disable a submitted TX after the queue
-  // confirms completion. Never wait with the pad connected.
+  // races the TX-done ISR. IDF enqueues before onDone(). The pinned Arduino
+  // loop allocates the ISR and waits on the same core, so it resumes only
+  // after ISR exit. doneMux_ alone cannot guarantee that order across cores.
+  // See docs/embedded/unlock-reliability.md. Never wait with the pad connected.
   bool finish() {
     if (!transmitting_ || !detached_ || fault_) return false;
     if (rmt_tx_wait_all_done(channel_, 20) != ESP_OK ||

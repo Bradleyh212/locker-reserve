@@ -186,6 +186,45 @@ static void uncertainDriver() {
   }
 }
 
+static void callbackOrdering() {
+  // Exercise publication before the wait and after a failed finish. The
+  // ordinary consecutive test delivers the callback during the wait.
+  for (bool timeout : {true, false}) {
+    mock::durable.clear();
+    auto journal = reboot();
+    bench::GpioOutput output;
+    Locker actuator(output, 5000);
+    assert(journal.consume(first, epoch, nullptr) && output.prepare());
+    assert(actuator.requestPulse(5000, mock::now) == PulseResult::Started);
+    mock::now += 5000;
+    mock::deliverDone();
+    assert(servicePulse(actuator, output, journal, mock::now, false, false, []() {}));
+    assert(output.healthy() && !strcmp(journal.result, "OUTPUT_PULSE_COMPLETED"));
+    journal.reported(200, true, mock::now);
+
+    // Same length, so a stale count would incorrectly authorize success.
+    // Also inject a queue-only success as a defensive cross-core simulation.
+    mock::now += 55000;
+    assert(journal.consume(second, epoch + 60000, nullptr) && output.prepare());
+    assert(actuator.requestPulse(5000, mock::now) == PulseResult::Started);
+    const int starts = mock::starts, releases = mock::releases;
+    mock::timeout = timeout;
+    mock::missingEvent = true;
+    mock::now += 5000;
+    assert(servicePulse(actuator, output, journal, mock::now, false, false, []() {}));
+    assert(!mock::routed && !output.healthy() && !mock::eventSent);
+    assert(journal.ready && journal.pending && !strcmp(journal.result, "UNKNOWN"));
+    const auto saved = mock::durable;
+    mock::timeout = mock::missingEvent = false;
+    mock::deliverDone(); // The quarantined driver and callback target still exist.
+    output.drainStopped(mock::now + 100);
+    assert(!output.finish() && !output.prepare() && !output.startPulse(5000));
+    assert(mock::starts == starts && mock::releases == releases && !mock::routed);
+    assert(mock::durable == saved && !strcmp(reboot().result, "UNKNOWN"));
+    mock::inFlight = false; // End the simulated boot.
+  }
+}
+
 static void cutoffInterruption() {
   // Even at the deadline the interlock wins. A subsequent idle drain
   // cannot replace the failed outcome or submit another waveform.
@@ -248,7 +287,8 @@ int main() {
   recovery();
   consecutive();
   uncertainDriver();
+  callbackOrdering();
   cutoffInterruption();
   network();
-  std::cout << "PASS 2880 commands, cutoff, interlocks, reconnect, receipt retries and NVS recovery\n";
+  std::cout << "PASS 2880 commands, callback ordering, cutoff, interlocks, reconnect, receipt retries and NVS recovery\n";
 }
