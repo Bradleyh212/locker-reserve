@@ -63,6 +63,15 @@ describe('availability and holds: HTTP + PostgreSQL + Redis', () => {
       h.setTrustedProxy('127.0.0.1');
       expect(ids((await discovery().expect(200)).body)).toEqual([h.lockerId]);
       expect(ids((await discovery(headers).expect(200)).body)).toEqual([h.lockerId, physicalPilotLockerId]);
+      const discoverV2 = { Accept: 'application/vnd.lockerreserve.discovery.v2+json' };
+      const scoped = await discovery({ ...headers, ...discoverV2 }).expect(200);
+      expect(scoped.headers['cache-control']).toBe('no-store');
+      expect(scoped.headers.vary).toContain('Accept');
+      expect(scoped.body).toMatchObject({ version: 2, prototypeVisibilityMs: 60_000 });
+      expect(ids(scoped.body.lockers)).toEqual([h.lockerId, physicalPilotLockerId]);
+      const publicMap = (await discovery(discoverV2).expect(200)).body;
+      expect(publicMap).not.toHaveProperty('prototypeVisibilityMs');
+      expect(ids(publicMap.lockers)).toEqual([h.lockerId]);
       const legacy = (await availability().expect(200)).body;
       expect(ids(legacy)).toEqual([h.lockerId]);
       expect(legacy[0]).not.toHaveProperty('available');
@@ -77,6 +86,7 @@ describe('availability and holds: HTTP + PostgreSQL + Redis', () => {
       await hold(physicalPilotLockerId, true, false).expect(404);
       const receipt = (await hold(physicalPilotLockerId, true).expect(201)).body;
       h.advance(60_000);
+      expect((await discovery({ ...headers, ...discoverV2 }).expect(200)).body).toEqual(publicMap);
       expect(ids((await availability(headers).expect(200)).body)).toEqual([h.lockerId]);
       const repeat = (await hold(physicalPilotLockerId, false, true).expect(201)).body;
       expect(repeat).toMatchObject({ id: receipt.id, expiresAt: receipt.expiresAt });

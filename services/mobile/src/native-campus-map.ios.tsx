@@ -1,5 +1,5 @@
 import { availabilityState, availabilityColor, availabilityLabel, lockerDisplayCode, testLockerId, testLockerLocation } from "./model";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   AppState,
@@ -9,12 +9,13 @@ import {
   Text,
   View,
 } from "react-native";
-import MapView, { type LatLng } from "react-native-maps";
+import MapView, { Marker, type LatLng } from "react-native-maps";
 import { useSession } from "./session";
 import { fetch as expoFetch } from "expo/fetch";
-import { useOwnerSession } from "./owner-session";
+import { useFocusEffect } from "expo-router";
+import { restoreOwnerSession, useOwnerSession } from "./owner-session";
 import { usePrototypeInvite } from "./prototype-invite";
-import { discoverPrivatePoint, privateMapPoint, validPoint } from "./private-map";
+import { discoverPrivatePoint, watchPrivatePoint, validPoint, type MapGrant } from "./private-map";
 import { liveTestLockerConfigured, localCustomerAccess } from "./live-hold-storage";
 import * as Location from "expo-location";
 import * as SecureStore from "expo-secure-store";
@@ -100,7 +101,7 @@ export function NativeCampusMap({
   const insets = useSafeAreaInsets();
   const { mode, changeMode, liveAvailability } = useSession();
   const physicalLocker = liveAvailability.rows.find((locker) => locker.id === testLockerId);
-  const { token } = useOwnerSession();
+  const { token, expiresAt } = useOwnerSession();
   const invite = usePrototypeInvite();
   const physicalState = availabilityState(testLockerId, liveAvailability.rows, liveAvailability.known, liveAvailability.owned);
   const physicalName = physicalLocker ? lockerDisplayCode(physicalLocker) : "Private prototype locker";
@@ -118,75 +119,58 @@ export function NativeCampusMap({
     AppState.currentState !== "inactive"
   );
   const [localHome, setHome] = useState<LatLng | null>(null);
-  const discoveryKey = active && foreground && mode === "live" && physicalLocker
-    ? liveAvailability.discoveryKey : null;
-  const [discovery, setDiscovery] = useState<{ key: string; point: LatLng } | null>(null);
-  if (discovery && discovery.key !== discoveryKey) setDiscovery(null);
+  const scope = useMemo(() => ({ invite, token }), [invite, token]);
+  const [discovery, setDiscovery] = useState<{ scope: typeof scope; grant: MapGrant } | null>(null);
+  useFocusEffect(useCallback(() => {
+    if (!foreground || mode !== "live" || !liveTestLockerConfigured() ||
+        localCustomerAccess() || !(scope.token || scope.invite)) return;
+    return watchPrivatePoint(
+      signal => discoverPrivatePoint(process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
+        signal, expoFetch, scope.invite, scope.token, () => void restoreOwnerSession(true)),
+      grant => setDiscovery(grant ? { scope, grant } : null),
+      scope.token ? expiresAt ?? 0 : undefined,
+    );
+  }, [foreground, mode, scope, expiresAt]));
 
-  // Refresh alongside each new availability row without delaying List or recovery.
-  useEffect(() => {
-    if (!discoveryKey || !physicalLocker) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => {
-      controller.abort();
-      setDiscovery(null);
-    }, 7500);
-    void discoverPrivatePoint(process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
-      controller.signal, expoFetch, invite, token).catch(() => null).then(point => {
-      clearTimeout(timeout);
-      if (!controller.signal.aborted)
-        setDiscovery(point ? { key: discoveryKey, point } : null);
-    });
-    return () => { clearTimeout(timeout); controller.abort(); };
-  }, [discoveryKey, physicalLocker, invite, token]);
-
-  const canEditLocation = debugLocation && !!physicalLocker && (localCustomerAccess() || !!discoveryKey);
-  const home = privateMapPoint(!!discoveryKey, physicalLocker?.id,
-    discovery?.key === discoveryKey ? discovery.point : null, canEditLocation, localHome);
-  const showPrototype = !!home;
+  const grant = discovery?.scope === scope ? discovery.grant : null;
+  const canEditLocation = debugLocation && !!physicalLocker && (localCustomerAccess() || !!grant);
+  const home = foreground && mode === "live"
+    ? grant?.point ?? (canEditLocation ? localHome : null)
+    : null;
   const [mapReady, setMapReady] = useState(false);
   const [moving, setMoving] = useState(false);
   const [cameraRevision, setCameraRevision] = useState(0);
   const [projection, setProjection] = useState<{
     revision: number;
-    home: LatLng | null;
-    showDemo: boolean;
-    pins: { name: string; x: number; y: number; physical: boolean }[];
+    pins: { name: string; x: number; y: number }[];
   } | null>(null);
 
   useEffect(() => {
     const currentMap = map.current;
-    if (!active || !mapReady || moving || !currentMap) return;
+    if (!showDemo || !active || !mapReady || moving || !currentMap) return;
     let alive = true;
-    const points = [
-      ...(showDemo ? places.map(p => ({ ...p, physical: false })) : []),
-      ...(home ? [{
-        name: testLockerLocation, coordinate: home, physical: true,
-      }] : []),
-    ];
     let retry: ReturnType<typeof setTimeout> | undefined;
     async function project(attempt: number) {
       if (!alive || !currentMap) return;
-      const pins = await Promise.all(points.map(async p => {
+      const pins = await Promise.all(places.map(async p => {
         try {
           const { x, y } = await currentMap.pointForCoordinate(p.coordinate);
           if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-          return { name: p.name, x, y, physical: p.physical };
+          return { name: p.name, x, y };
         } catch { return null; }
       }));
       if (!alive) return;
-      setProjection({ revision: cameraRevision, home, showDemo,
+      setProjection({ revision: cameraRevision,
         pins: pins.filter(p => p !== null) });
       if (pins.some(p => p === null) && attempt < 3)
         retry = setTimeout(() => void project(attempt + 1), 160);
     }
     void project(0);
     return () => { alive = false; if (retry !== undefined) clearTimeout(retry); };
-  }, [active, mapReady, moving, cameraRevision, home, showDemo]);
+  }, [active, mapReady, moving, cameraRevision, showDemo]);
 
   const visiblePins = active && mapReady && !moving &&
-    projection?.revision === cameraRevision && projection.home === home &&
-    projection.showDemo === showDemo ? projection.pins : [];
+    showDemo && projection?.revision === cameraRevision ? projection.pins : [];
   const [homeReady, setHomeReady] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -343,7 +327,7 @@ export function NativeCampusMap({
   }
 
   function selectHome() {
-    if (!showPrototype) {
+    if (!home) {
       Alert.alert("Private test locker", "Backend connection pending.");
       return;
     }
@@ -462,12 +446,12 @@ export function NativeCampusMap({
           setMapReady(true);
           setCameraRevision(n => n + 1);
         }}
-        onLayout={() => setCameraRevision(n => n + 1)}
-        onRegionChange={() => {
+        onLayout={showDemo ? () => setCameraRevision(n => n + 1) : undefined}
+        onRegionChange={showDemo ? () => {
           setMoving(true);
           scheduleProjection(250);
-        }}
-        onRegionChangeComplete={() => scheduleProjection(100)}
+        } : undefined}
+        onRegionChangeComplete={showDemo ? () => scheduleProjection(100) : undefined}
         showsUserLocation={tracking}
         followsUserLocation={false}
         showsMyLocationButton={false}
@@ -515,20 +499,34 @@ export function NativeCampusMap({
           bottom: insets.bottom + 90,
         }}
       >
-
+        {/* Keep the annotation mounted across List and camera changes. MapKit
+            projects it as layout and location settle, including on resume. */}
+        {home && (
+          <Marker
+            identifier="live-locker"
+            coordinate={home}
+            displayPriority="required"
+            stopPropagation
+            accessibilityRole="button"
+            accessibilityLabel={"Select " + physicalName + ", " + availabilityLabel[physicalState]}
+            onPress={selectHome}
+          >
+            <LockerPin color={availabilityColor[physicalState]} />
+          </Marker>
+        )}
       </MapView>
 
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { overflow: "hidden" }]}>
-        {visiblePins.filter(pin => !pin.physical || showPrototype).map(pin => (
+        {visiblePins.map(pin => (
           <Pressable
-            key={pin.physical ? "physical" : pin.name}
+            key={pin.name}
             accessibilityRole="button"
-            accessibilityLabel={pin.physical ? "Select " + physicalName + ", " + availabilityLabel[physicalState] : "Select " + pin.name}
-            onPress={pin.physical ? selectHome : () => onPlace(pin.name)}
+            accessibilityLabel={"Select " + pin.name}
+            onPress={() => onPlace(pin.name)}
             style={{ position: "absolute", left: pin.x - 24, top: pin.y - 24,
               width: 48, height: 48 }}
           >
-            <LockerPin color={pin.physical ? availabilityColor[physicalState] : "#8F001A"} />
+            <LockerPin color="#8F001A" />
           </Pressable>
         ))}
       </View>

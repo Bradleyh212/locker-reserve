@@ -1,7 +1,7 @@
 import { Controller, Get, Header, Headers, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { CheckAvailabilityDto } from './dto/check-availability.dto';
-import { customerInventoryScope, prototypeInventoryInvite, prototypeInviteRemaining } from './inventory-visibility';
+import { type InventoryScope, customerInventoryScope, prototypeInventoryInvite, prototypeInviteRemaining } from './inventory-visibility';
 import { RedisCacheService } from '../cache/redis-cache.service';
 import { digest } from '../customer/access-policy';
 import { ownerAuthorization } from '../owner/owner-policy';
@@ -19,12 +19,32 @@ export class PublicLockersController {
     return req.secure ? this.owner.prototype(token) : undefined;
   }
 
+  private visibility(scope: InventoryScope, owner?: { accessExpiresAt: Date }) {
+    if (scope !== 'prototype') return {};
+    return {
+      prototypeVisibilityMs: owner
+        ? Math.max(0, owner.accessExpiresAt.getTime() - Date.now())
+        : prototypeInviteRemaining(),
+    };
+  }
+
   @Get('discovery')
   @Header('Cache-Control', 'no-store')
-  @Header('Vary', 'Origin, Authorization')
-  async discover(@Req() req: Request, @Headers('authorization') auth?: string) {
+  @Header('Vary', 'Origin, Accept, Authorization')
+  async discover(
+    @Req() req: Request,
+    @Headers('authorization') auth?: string,
+    @Headers('accept') accept?: string,
+  ) {
     const owner = await this.grant(req, ownerAuthorization(auth)?.token);
-    return this.lockersService.discover(owner ? 'prototype' : customerInventoryScope(req.secure, prototypeInventoryInvite(auth)));
+    const scope = owner ? 'prototype' : customerInventoryScope(req.secure, prototypeInventoryInvite(auth));
+    const lockers = await this.lockersService.discover(scope);
+    if (accept !== 'application/vnd.lockerreserve.discovery.v2+json') return lockers;
+    return {
+      version: 2,
+      lockers,
+      ...this.visibility(scope, owner),
+    };
   }
 
   @Get('availability')
@@ -44,7 +64,7 @@ export class PublicLockersController {
     return {
       version: 2,
       lockers,
-      ...(scope === 'prototype' ? { prototypeVisibilityMs: owner ? Math.max(0, owner.accessExpiresAt.getTime() - Date.now()) : prototypeInviteRemaining() } : {}),
+      ...this.visibility(scope, owner),
     };
   }
 }

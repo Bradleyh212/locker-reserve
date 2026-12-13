@@ -102,7 +102,12 @@ it('expires access, recovers durable rotation, and revokes the enrolled device i
   const first = (await login().expect(200)).body;
   await enable();
   h.advance(15 * 60_000 - 1);
-  await discovery(first.accessToken).expect(200);
+  const map = await discovery(first.accessToken)
+    .set('Accept', 'application/vnd.lockerreserve.discovery.v2+json')
+    .expect(200);
+  expect(map.body).toMatchObject({
+    version: 2, prototypeVisibilityMs: 1, lockers: [{ id: physicalPilotLockerId }],
+  });
   h.advance(1);
   await discovery(first.accessToken).expect(401);
   const attempts = await Promise.all([

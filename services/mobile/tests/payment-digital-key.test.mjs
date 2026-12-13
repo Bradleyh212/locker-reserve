@@ -4,7 +4,7 @@ import { stripeReturnURL, isStripeReturn } from "../src/stripe-return.ts";
 import { localBase, physicalId, stagingBase } from "../src/live-hold-contract.ts";
 import { liveReservationStatus } from "../src/live-checkout-state.ts";
 import { payable, runPayment } from "../src/live-payment.ts";
-import { canUnlock, freshDoor, requestOnce } from "../src/live-access-contract.ts";
+import { canUnlock, currentCommand, freshDoor, mayReplaceKey, readUnlockChecks, requestOnce } from "../src/live-access-contract.ts";
 
 const value = {
   lockerId: physicalId, id: "0a85e983-39df-4d7b-aa88-bcd609bc43e2", amount: 1200, currency: "cad",
@@ -51,7 +51,8 @@ test("live reservations use server time and require verified payment", () => {
 
 test("local and explicitly enabled physical access require paid, fresh closed-door readiness", () => {
   const paid = { ...sample, value: { ...value, status: "CONFIRMED", paymentState: "SUCCEEDED" } };
-  const readiness = { available: true, code: "READY", paymentState: "SUCCEEDED",
+  const readiness = { available: true, code: "READY", paymentState: "SUCCEEDED", commands: [],
+    output: { state: "INACTIVE", expiresAt: "2026-12-10T12:15:01Z" },
     serverNow: value.startTime, authorizationValidUntil: "2026-12-10T12:15:00.600Z",
     door: { state: "CLOSED", observedAt: "2026-12-10T12:14:46Z", expiresAt: "2026-12-10T12:15:01Z", fresh: true } };
   assert.equal(canUnlock(stagingBase, paid, readiness, 0, 0), false);
@@ -70,7 +71,7 @@ test("local and explicitly enabled physical access require paid, fresh closed-do
   assert.equal(freshDoor({ ...readiness, door: { ...readiness.door, fresh: false } }, 0), "UNKNOWN");
 });
 
-test("an unlock key is persisted before POST and a lost response causes no second POST", async () => {
+test("a deliberate retry reuses the pre-POST key until its command is recovered", async () => {
   const events = [];
   const post = async (key) => { events.push(key); throw Error("lost response"); };
   await assert.rejects(requestOnce(null, null, async () => { events.push("persist"); return "first"; }, () => true, post));
@@ -129,4 +130,82 @@ test("current receipt recovery never opens history when the requested receipt ve
   }
   const missing = await readCurrentThenArchived(async () => current, async () => null, async () => null);
   assert.equal(missing, null);
+});
+
+const paid = { ...sample, value: { ...value, status: "CONFIRMED", paymentState: "SUCCEEDED" } };
+const expiresAt = "2026-12-10T12:15:05Z";
+const ready = {
+  available: true, code: "READY", paymentState: "SUCCEEDED", unlockMode: "PHYSICAL",
+  commands: [], serverNow: value.startTime, authorizationValidUntil: expiresAt,
+  door: { state: "CLOSED", observedAt: value.startTime, expiresAt, fresh: true },
+  output: { state: "INACTIVE", expiresAt },
+};
+const unknown = { commandId: value.id, status: "OUTCOME_UNKNOWN", acknowledged: false };
+const reviewed = { ...unknown, acknowledged: true };
+const completed = { ...unknown, status: "OUTPUT_PULSE_COMPLETED" };
+
+test("acknowledgement permits key rotation only with fresh READY and safe observations", async () => {
+  assert.equal(mayReplaceKey(reviewed), true);
+  for (const command of [unknown, { ...unknown, acknowledged: "true" },
+    { ...reviewed, status: "DELIVERY_ATTEMPTED" }, { ...reviewed, status: "PENDING" }]) {
+    assert.equal(mayReplaceKey(command), false);
+    assert.equal(canUnlock(stagingBase, paid, ready, 0, 1, command), false);
+    assert.equal(canUnlock(stagingBase, paid, { ...ready, commands: [command] }, 0, 1, completed), false);
+  }
+  const access = { ...ready, commands: [reviewed] };
+  for (const change of [
+    { available: false }, { code: "COOLDOWN", retryAt: expiresAt }, { code: "LOCKER_UNAVAILABLE" },
+    { door: { ...ready.door, fresh: false } }, { door: { ...ready.door, state: "OPEN" } },
+    { output: null }, { output: { ...ready.output, state: "ACTIVE" } },
+    { output: { ...ready.output, expiresAt: value.startTime } },
+  ]) assert.equal(canUnlock(stagingBase, paid, { ...access, ...change }, 0, 1, reviewed), false);
+  assert.equal(canUnlock(stagingBase, paid, access, 0, 5000, reviewed), false);
+  assert.equal(canUnlock(stagingBase, paid, access, 0, 4999, reviewed), true);
+  assert.equal(currentCommand({ key: "one", command: reviewed, access }).status, "OUTCOME_UNKNOWN");
+});
+
+test("lost POST, offline lookup and cooldown recover by reads only before consecutive gestures", async () => {
+  const posts = [];
+  let key = null;
+  const persist = async () => (key = "key-" + (posts.length + 1));
+  const post = async saved => {
+    assert.equal(saved, key);
+    posts.push(saved);
+    if (posts.length === 1) throw Error("lost response");
+    return { ...completed, commandId: saved };
+  };
+  await assert.rejects(requestOnce(null, null, persist, () => true, post));
+  const read = (access, lookup) => readUnlockChecks(async () => access, async () => key, lookup);
+  await assert.rejects(read(ready, async () => { throw Error("offline"); }));
+  const missing = await read({ ...ready, commands: [completed] }, async () => null);
+  assert.equal(currentCommand(missing), null);
+  const eligible = state => canUnlock(stagingBase, paid, state.access, 0, 10, state.command);
+  const gesture = state => requestOnce(state.key, state.command, persist, () => eligible(state), post);
+  const pending = await read(ready, async () => unknown);
+  assert.equal(await gesture(pending), null);
+  const cooling = await read({ ...ready, code: "COOLDOWN", retryAt: expiresAt }, async () => reviewed);
+  assert.equal(await gesture(cooling), null);
+  const recovered = await read({ ...ready, commands: [reviewed] }, async saved => {
+    assert.equal(saved, "key-1");
+    return reviewed;
+  });
+  assert.equal(eligible(recovered), true);
+  assert.deepEqual(posts, ["key-1"]);
+  const second = await gesture(recovered);
+  await gesture(await read({ ...ready, commands: [second, reviewed] }, async () => second));
+  assert.deepEqual(posts, ["key-1", "key-2", "key-3"]);
+});
+
+test("backgrounding during key persistence cancels the gesture without a deferred POST", async () => {
+  let active = true;
+  let posts = 0;
+  const result = await requestOnce("old", reviewed, async () => {
+    active = false;
+    return "saved";
+  }, () => active, async () => { posts++; });
+  assert.equal(result, null);
+  active = true;
+  const resumed = await readUnlockChecks(async () => ready, async () => "saved", async () => null);
+  assert.equal(canUnlock(stagingBase, paid, resumed.access, 0, 1, resumed.command), true);
+  assert.equal(posts, 0);
 });
