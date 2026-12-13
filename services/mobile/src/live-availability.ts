@@ -123,5 +123,5 @@ export function useLiveAvailability(mode: Mode, slot: Slot) {
   const prototypeVisible = !!prototypeGrant && prototypeGrant.revision === authorization.revision;
   const rows = (current?.rows ?? []).filter(row =>
     !canEnterPrototypeInvite() || row.id !== physicalId || prototypeVisible || current?.owned?.lockerId === row.id);
-  return { discoveryKey: prototypeVisible ? key : null, prototypeVisible, rows, known: !!current?.rows, complete: current?.complete === true, owned: current?.owned, error: current?.error, loading: valid && !current, refresh };
+  return { rows, known: !!current?.rows, complete: current?.complete === true, owned: current?.owned, error: current?.error, loading: valid && !current, refresh };
 }
