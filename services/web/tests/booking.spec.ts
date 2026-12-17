@@ -326,7 +326,13 @@ for (const status of ["CANCELLED", "EXPIRED", "CONFIRMED"] as const)
       await page
         .getByRole("button", { name: "Create hold", exact: true })
         .click();
+      await expect(
+        page.getByRole("heading", { name: "Unpaid hold · B-101" }),
+      ).toBeVisible();
       const saved = [...state.records.values()][0];
+      const bookingEnd = Date.parse(saved.r.endTime);
+      // Control the mock server clock on both sides of the receipt boundary.
+      if (status === "CONFIRMED") state.now = bookingEnd - 1000;
       saved.r.status = status;
       saved.r.canPay = false;
       saved.r.paymentState = status === "CONFIRMED" ? "SUCCEEDED" : "CANCELED";
@@ -340,8 +346,19 @@ for (const status of ["CANCELLED", "EXPIRED", "CONFIRMED"] as const)
         name: "Remove saved receipt",
         exact: true,
       });
-      if (status === "CONFIRMED") await expect(remove).toHaveCount(0);
-      else await expect(remove).toBeVisible();
+      if (status === "CONFIRMED") {
+        await expect(
+          page.getByRole("heading", {
+            name: "Confirmed reservation · payment received · B-101",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(remove).toHaveCount(0);
+        state.now = bookingEnd;
+        await resume(page).click();
+      }
+      await expect(remove).toBeVisible();
+      expect(state.intentPosts).toBe(0);
     },
   );
 test("uses server timing when the browser wall clock is wrong", async ({
