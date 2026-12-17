@@ -11,6 +11,7 @@
       "expo-dev-client",
       "expo-status-bar",
       "expo-secure-store",
+      "./plugins/withLockerShortcuts",
       ["@stripe/stripe-react-native", { "enableGooglePay": false, "disableSPM": true }]
     ],
     "ios": {

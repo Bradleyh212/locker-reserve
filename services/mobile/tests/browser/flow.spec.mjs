@@ -368,3 +368,14 @@ test("an active slide keeps its position through a countdown tick and a partial 
   expect(unlockPosts).toEqual([]);
   expect(svgWarnings).toEqual([]);
 });
+
+test("a URL cannot create a Siri review or pick its reservation", async ({ page }) => {
+  const commands = [];
+  page.on("request", request => {
+    if (request.url().includes("/unlock-requests")) commands.push(request.method());
+  });
+  await page.goto("/my-locker?review=1&live=1&id=preview-slider");
+  await expect(page.getByText("Start a new request with Siri on a configured iPhone.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /confirm unlock|slide to unlock/i })).toHaveCount(0);
+  expect(commands).toEqual([]);
+});
