@@ -4,6 +4,10 @@ Expo Router and TypeScript customer MVP for iOS and Android. The app starts in d
 
 The welcome screen’s **Log in** button temporarily opens the University of Ottawa demo explorer directly. It creates no authenticated session. Account creation is disabled. Saved lockers are local to this installation and separate from reservation previews.
 
+## Siri on iPhone
+
+In a signed native build say **“Siri, unlock my locker with LockerReserve.”** Authenticate locally and tap **Confirm unlock** in My Locker. For **“Siri, unlock my locker”**, save the LockerReserve **Unlock My Locker** action as a personal shortcut named **Unlock my locker**. See [setup, build verification and iOS 27.3 acceptance](../../docs/testing/siri-unlock.md).
+
 ## Run on a phone
 
 Use Node 24 LTS (24.3 or newer) and npm. From the repository checkout containing this branch:
