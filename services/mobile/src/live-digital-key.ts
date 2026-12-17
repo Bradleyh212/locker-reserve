@@ -132,12 +132,12 @@ export function useLiveDigitalKey(id: string | undefined) {
     return () => clearTimeout(timer);
   }, [state, refresh]);
 
-  async function unlock(gestureAt = performance.now()) {
+  async function unlock(gestureAt = performance.now(), reviewValid?: () => boolean) {
     const gestureUnixMs = Date.now() - (performance.now() - gestureAt);
     const latest = current.current;
     if (!id || !latest || latest.reservation.value.id !== id || !liveCheckoutConfigured() ||
         !focused.current || !active.current || mutating.current) return;
-    const allowed = () => focused.current && active.current &&
+    const allowed = () => focused.current && active.current && (!reviewValid || reviewValid()) &&
       latest.ownerToken === ownerAccessToken() && !!latest.access &&
       canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", latest.reservation,
         latest.access, latest.observedAt, performance.now(), latest.command);
