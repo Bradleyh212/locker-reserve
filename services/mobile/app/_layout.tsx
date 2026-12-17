@@ -1,3 +1,4 @@
+import { useLockerShortcut } from "../src/locker-shortcut";
 import { useRestoreOwnerSession } from "../src/owner-session";
 import { useStripeReturn } from "../src/payment-sheet";
 import { Stack } from "expo-router";
@@ -27,6 +28,7 @@ function NavigationStack() {
 export default function Layout() {
   useStripeReturn();
   useRestoreOwnerSession();
+  useLockerShortcut();
   return (
     <Provider>
       <SavedProvider>

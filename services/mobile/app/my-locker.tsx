@@ -20,7 +20,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
+import { ShortcutScreen } from "../src/shortcut-screen";
+import type { Review } from "../src/shortcut-review";
 import Svg, { Circle } from "react-native-svg";
 import {
   hour,
@@ -47,6 +49,17 @@ function countdown(ms: number) {
 }
 
 export default function MyLocker() {
+  const { id, live, review } = useLocalSearchParams<{ id: string; live?: string; review?: string }>();
+  if (review !== undefined) return (
+    <ShortcutScreen key={review} sequence={review}>
+      {(target, request) => <LockerView id={target} isLive review={request} />}
+    </ShortcutScreen>
+  );
+  return <LockerView id={id} isLive={live === "1"} />;
+}
+
+function LockerView({ id, isLive, review }: { id: string; isLive: boolean; review?: Review }) {
+  const [submitted, setSubmitted] = useState(false);
   const saved = useSaved();
   const { width, height, fontScale } = useWindowDimensions();
   const [bodyHeight, setBodyHeight] = useState(0);
@@ -63,8 +76,6 @@ export default function MyLocker() {
   const ringSize = Math.min(
     210, width - 44, Math.floor(artworkSpace * 0.45)
   );
-  const { id, live } = useLocalSearchParams<{ id: string; live?: string }>();
-  const isLive = live === "1";
   const [screenStart] = useState(() => performance.now());
   const artworkReported = useRef(false);
   const reportArtwork = () => {
@@ -244,20 +255,36 @@ export default function MyLocker() {
     : "Locker access is unavailable";
 
   const liveFooter = <>
-    <UnlockSlider key={booking.id} enabled={liveEnabled} busy={digital.sending}
+    {review ? <>
+      {!submitted && <Button
+        label={liveEnabled ? `Confirm unlock · ${lockerDisplayCode(booking.locker)}` : accessLabel}
+        disabled={!liveEnabled || !review.valid()}
+        onPress={() => {
+          if (!liveEnabled) return;
+          review.confirm(stillValid => {
+            setSubmitted(true);
+            void digital.unlock(performance.now(), stillValid);
+          });
+        }}
+      />}
+      <Button secondary label={submitted ? "Done" : "Cancel"} onPress={() => {
+        review.cancel();
+        router.back();
+      }} />
+    </> : <UnlockSlider key={booking.id} enabled={liveEnabled} busy={digital.sending}
       label={liveEnabled ? "Slide to unlock" : accessLabel}
       onComplete={at => { setGestureCancelled(false); void digital.unlock(at); }}
       onDragChange={dragging => { setDragging(dragging); if (dragging) setGestureCancelled(false); }}
       onInvalidated={() => { setGestureCancelled(true); setConfirmId(""); }}
-      onAccessibleRequest={requestConfirmation} />
-    {liveEnabled && confirmId === booking.id && <View style={s.card}>
+      onAccessibleRequest={requestConfirmation} />}
+    {!review && liveEnabled && confirmId === booking.id && <View style={s.card}>
       <Copy>Request locker access?</Copy>
       <Button label="Confirm unlock" onPress={() => { setConfirmId(""); setGestureCancelled(false); void digital.unlock(); }} />
       <Button secondary label="Cancel" onPress={() => setConfirmId("")} />
     </View>}
     <View style={{ height: 58 * Math.max(1, fontScale) }}>
       <Text numberOfLines={2} style={{ color: c.sub, fontSize: 13 }} accessibilityLiveRegion="polite">
-        {digital.message || (digital.sending ? "" :
+        {digital.message || (digital.sending ? (review ? "Sending unlock request…" : "") :
           command?.status === "OUTCOME_UNKNOWN" ? commandLabel.OUTCOME_UNKNOWN :
           gestureCancelled ? "Slide canceled because locker access changed." :
           outputActive ? "Output observed active" :
