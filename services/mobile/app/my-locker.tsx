@@ -20,9 +20,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, Stack, useLocalSearchParams, usePreventRemove } from "expo-router";
 import { ShortcutScreen } from "../src/shortcut-screen";
-import type { Review } from "../src/shortcut-review";
+import type { Review, ReviewPhase } from "../src/shortcut-review";
 import Svg, { Circle } from "react-native-svg";
 import {
   hour,
@@ -59,7 +59,13 @@ export default function MyLocker() {
 }
 
 function LockerView({ id, isLive, review }: { id: string; isLive: boolean; review?: Review }) {
-  const [submitted, setSubmitted] = useState(false);
+  const [phase, setPhase] = useState<ReviewPhase>(() => review?.phase() ?? "ready");
+  const busy = phase === "sending";
+  usePreventRemove(busy);
+  const dismissReview = () => {
+    if (review?.dismiss(phase)) router.back();
+  };
+  const back = review ? !busy && dismissReview : true;
   const saved = useSaved();
   const { width, height, fontScale } = useWindowDimensions();
   const [bodyHeight, setBodyHeight] = useState(0);
@@ -139,7 +145,11 @@ function LockerView({ id, isLive, review }: { id: string; isLive: boolean; revie
   }, [bookingStart, bookingHours, liveReceipt]);
   // Include the render time when a response lands after its server deadline.
   const accessClock = Math.max(clock.monotonic, keyState?.verifiedAt ?? 0);
-  const command = keyState && currentCommand(keyState);
+  // Only the saved request can resolve this review, never another command
+  // returned by the reservation's readiness check.
+  const command = typeof phase === "object"
+    ? (keyState?.key === phase.tracking ? keyState.command : null)
+    : keyState && currentCommand(keyState);
   const traceId = command?.commandId;
   const traceStatus = command?.status;
   useEffect(() => {
@@ -150,7 +160,7 @@ function LockerView({ id, isLive, review }: { id: string; isLive: boolean; revie
 
   if (!booking || (!isLive && (!ready || error))) {
     return (
-      <Page back discoveryNav={false}>
+      <Page back={back} showMenu={!review} discoveryNav={false}>
         <Heading>My Locker</Heading>
         {isLive && <Image onLoad={reportArtwork} accessible={false} source={require("../assets/locker-mark.png")}
           resizeMode="contain" style={{ width: logoSize, height: logoSize, alignSelf: "center" }} />}
@@ -254,23 +264,28 @@ function LockerView({ id, isLive, review }: { id: string; isLive: boolean; revie
     : door === "UNKNOWN" ? "Door status unverified"
     : "Locker access is unavailable";
 
+  const checking = "Checking saved request. No automatic retry.";
+  const reviewMessage = busy ? "Preparing and sending unlock request…"
+    : phase === "not-sent" ? "Request not sent. Start a new Siri review."
+    : typeof phase === "object" ? (
+      !command || command.status === "PENDING" || command.status === "DELIVERY_ATTEMPTED"
+        ? checking
+        : commandLabel[command.status] ?? checking
+    ) : "";
+
   const liveFooter = <>
     {review ? <>
-      {!submitted && <Button
+      <Stack.Screen options={{ gestureEnabled: phase !== "ready" && !busy }} />
+      {phase === "ready" && <Button
         label={liveEnabled ? `Confirm unlock · ${lockerDisplayCode(booking.locker)}` : accessLabel}
         disabled={!liveEnabled || !review.valid()}
         onPress={() => {
           if (!liveEnabled) return;
-          review.confirm(stillValid => {
-            setSubmitted(true);
-            void digital.unlock(performance.now(), stillValid);
-          });
+          void review.confirm(gate => digital.unlock(performance.now(), gate), setPhase);
         }}
       />}
-      <Button secondary label={submitted ? "Done" : "Cancel"} onPress={() => {
-        review.cancel();
-        router.back();
-      }} />
+      <Button secondary label={phase === "ready" ? "Cancel" : "Done"}
+        disabled={busy} onPress={dismissReview} />
     </> : <UnlockSlider key={booking.id} enabled={liveEnabled} busy={digital.sending}
       label={liveEnabled ? "Slide to unlock" : accessLabel}
       onComplete={at => { setGestureCancelled(false); void digital.unlock(at); }}
@@ -284,7 +299,7 @@ function LockerView({ id, isLive, review }: { id: string; isLive: boolean; revie
     </View>}
     <View style={{ height: 58 * Math.max(1, fontScale) }}>
       <Text numberOfLines={2} style={{ color: c.sub, fontSize: 13 }} accessibilityLiveRegion="polite">
-        {digital.message || (digital.sending ? (review ? "Sending unlock request…" : "") :
+        {reviewMessage || digital.message || (digital.sending ? "" :
           command?.status === "OUTCOME_UNKNOWN" ? commandLabel.OUTCOME_UNKNOWN :
           gestureCancelled ? "Slide canceled because locker access changed." :
           outputActive ? "Output observed active" :
@@ -300,7 +315,8 @@ function LockerView({ id, isLive, review }: { id: string; isLive: boolean; revie
 
   return (
     <Page
-      back
+      back={back}
+      showMenu={!review}
       discoveryNav={false}
       scrollEnabled={!enabled || !dragging}
       footer={isLive ? liveFooter : demoFooter}
