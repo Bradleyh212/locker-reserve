@@ -1,10 +1,14 @@
 # LockerReserve status
 
-## Siri unlock review candidate on 5f603ad
+## Siri unlock review · draft PR #44 · 6d06bea · 2026-12-17
 
-The iOS App Shortcut opens a locally authenticated, single-use confirmation in My Locker. It reuses the customer digital key and persistent owner session. API, firmware, infrastructure and OTA are unchanged.
+The iOS shortcut requires local authentication and one explicit confirmation in My Locker. Done, Back and swipe dismissal are blocked during preparation and dispatch. A lost response enters read-only recovery using the saved request key. The app never retries an unlock automatically.
 
-Local verification passed mobile unit tests (56/56), lint, TypeScript, Android bundle export and unsigned arm64 Release compilation with Xcode 27.3. The native check built the new module and app target separately with cached dependency products. The generated metadata includes the English phrase. Chromium launch was blocked locally. Hosted browser regression, a clean signed build and [iOS 27.3 acceptance](docs/testing/siri-unlock.md) remain to be verified. No merge, deployment or physical activation.
+[CI for 6d06bea](https://github.com/Bradleyh212/locker-reserve/actions/runs/49988499004) passed all six verification jobs, including 58 mobile unit tests, 14 mobile browser tests and 65 web browser tests. Regression coverage includes rapid dismissal, duplicate confirmation, storage failure and lost responses. The release job was skipped.
+
+A local arm64 Release build (0.1.0, build 1) was development-signed with Xcode 27.3 (27C47) using the existing staging configuration. The shortcut module and app were built separately with cached native dependencies because the workspace could not load. The unpacked IPA passed signature checks for the app and all eight frameworks. The bundle ID, team, entitlements and provisioning profile match the prior signed build. The profile expires December 22, 2026. Verified the embedded JS bundle, single Siri intent, English phrase and Face ID purpose.
+
+[Physical iPhone acceptance](docs/testing/siri-unlock.md) remains pending, including owner restoration, Siri authentication and dismissal during a simulated request. The installed app and enrollment were untouched. No merge, deployment or physical activation.
 
 ## iOS private map fix on 67c1a22
 
