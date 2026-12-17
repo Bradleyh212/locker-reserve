@@ -1,5 +1,11 @@
 # LockerReserve status
 
+## Siri unlock review candidate on 5f603ad
+
+The iOS App Shortcut opens a locally authenticated, single-use confirmation in My Locker. It reuses the customer digital key and persistent owner session. API, firmware, infrastructure and OTA are unchanged.
+
+Local verification passed mobile unit tests (56/56), lint, TypeScript, Android bundle export and unsigned arm64 Release compilation with Xcode 27.3. The native check built the new module and app target separately with cached dependency products. The generated metadata includes the English phrase. Chromium launch was blocked locally. Hosted browser regression, a clean signed build and [iOS 27.3 acceptance](docs/testing/siri-unlock.md) remain to be verified. No merge, deployment or physical activation.
+
 ## iOS private map fix on 67c1a22
 
 The operator confirmed owner authentication over LTE, L-001 in List and a successful reservation on a standalone iPhone. Map omitted L-001. The local fix uses authenticated discovery coordinates while the availability grant is current. A recovered receipt alone cannot display the pin.
