@@ -6,6 +6,7 @@ import { exclusive, loadDraft, loadArchivedDraft, loadUnlockKey, liveCheckoutCon
 import { parseSnapshot, uuid, type Draft } from "./live-hold-contract";
 import { presentationFor, readCurrentThenArchived, readKeyParts, rememberPresentation } from "./key-presentation";
 import { ownerAccessToken, useOwnerSession } from "./owner-session";
+import type { ReviewGate } from "./shortcut-review";
 import type { Sample } from "./live-payment";
 
 type KeyState = {
@@ -132,12 +133,12 @@ export function useLiveDigitalKey(id: string | undefined) {
     return () => clearTimeout(timer);
   }, [state, refresh]);
 
-  async function unlock(gestureAt = performance.now(), reviewValid?: () => boolean) {
+  async function unlock(gestureAt = performance.now(), review?: ReviewGate) {
     const gestureUnixMs = Date.now() - (performance.now() - gestureAt);
     const latest = current.current;
     if (!id || !latest || latest.reservation.value.id !== id || !liveCheckoutConfigured() ||
         !focused.current || !active.current || mutating.current) return;
-    const allowed = () => focused.current && active.current && (!reviewValid || reviewValid()) &&
+    const allowed = () => focused.current && active.current && (!review || review.valid()) &&
       latest.ownerToken === ownerAccessToken() && !!latest.access &&
       canUnlock(process.env.EXPO_PUBLIC_API_BASE_URL ?? "", latest.reservation,
         latest.access, latest.observedAt, performance.now(), latest.command);
@@ -160,6 +161,7 @@ export function useLiveDigitalKey(id: string | undefined) {
         const command = await requestOnce(latest.key, latest.command, () => saveUnlockKey(id),
           () => generation.current === version && allowed(), async (key) => {
             const postingAt = performance.now();
+            review?.markDispatched(key);
             posted = true;
             const result = await requestOwned(latest.draft, path, parseCommand, { key, body: {} });
             if (!result) throw Error("Unlock outcome unavailable");

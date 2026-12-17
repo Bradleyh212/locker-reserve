@@ -26,7 +26,7 @@ export function useLockerShortcut() {
       const remaining = await native.take().catch(() => 0);
       if (version !== generation || AppState.currentState !== "active" || !(remaining > 0)) return;
       const review = createReview(remaining - (performance.now() - start), () => performance.now());
-      if (!review.valid()) return;
+      if (!review.valid() || current?.busy()) return;
       current?.cancel();
       current = review;
       router.push({ pathname: "/my-locker", params: { review: String(++sequence) } });

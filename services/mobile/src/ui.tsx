@@ -180,13 +180,15 @@ export function ModeLabel() {
 export function Page({
   children,
   back = false,
+  showMenu = true,
   discoveryNav = true,
   showModeLabel = true,
   scrollEnabled = true,
   footer,
   onContentHeightChange,
 }: PropsWithChildren<{
-  back?: boolean;
+  back?: boolean | (() => void);
+  showMenu?: boolean;
   discoveryNav?: boolean;
   showModeLabel?: boolean;
   scrollEnabled?: boolean;
@@ -204,12 +206,12 @@ export function Page({
           style={[s.between, { paddingHorizontal: 22, paddingVertical: 14 }]}
         >
           <View style={s.row}>
-            <ExplorerMenu />
+            {showMenu && <ExplorerMenu />}
             {back && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Go back"
-                onPress={() =>
+                onPress={typeof back === "function" ? back : () =>
                   router.canGoBack()
                     ? router.back()
                     : router.replace("/discover")

@@ -28,22 +28,45 @@ export async function findShortcutReservation(
   return current() ? selected : undefined;
 }
 
+export type ReviewGate = { valid: () => boolean; markDispatched: (savedKey: string) => void };
+export type ReviewPhase = "ready" | "sending" | "not-sent" | { tracking: string };
+
 // A review is never a credential. It can only further restrict digital.unlock.
-// Claim synchronously on tap, and check validity again after the UUID write.
 export function createReview(remainingMs: number, now: () => number) {
   const deadline = now() + Math.min(remainingMs, 60_000);
   let cancelled = false;
-  let claimed = false;
+  let dismissed = false;
+  let phase: ReviewPhase = "ready";
   const valid = () => !cancelled && now() < deadline;
   return {
     valid,
     remaining: () => Math.max(0, deadline - now()),
-    claimed: () => claimed,
+    phase: () => phase,
+    claimed: () => phase !== "ready",
+    busy: () => phase === "sending",
+    // Expiry or backgrounding still invalidates the pre-POST check.
     cancel() { cancelled = true; },
-    confirm(send: (stillValid: () => boolean) => void) {
-      if (claimed || !valid()) return;
-      claimed = true;
-      send(valid);
+    dismiss(rendered: ReviewPhase) {
+      // A queued Cancel or Back must not become Done after a fast response.
+      if (dismissed || phase === "sending" || phase !== rendered) return false;
+      dismissed = true;
+      cancelled = true;
+      return true;
+    },
+    async confirm(send: (gate: ReviewGate) => Promise<void>,
+      update: (phase: ReviewPhase) => void) {
+      if (phase !== "ready" || !valid()) return;
+      // Claim before React renders or any asynchronous preparation begins.
+      phase = "sending";
+      update(phase);
+      let key: string | undefined;
+      try {
+        await send({ valid, markDispatched: savedKey => { key = savedKey; } });
+      } catch {
+        // A rejected POST can still have reached the device. Keep its key.
+      }
+      phase = key ? { tracking: key } : "not-sent";
+      update(phase);
     },
   };
 }
