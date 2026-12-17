@@ -4,7 +4,7 @@ import test from "node:test";
 import withLockerShortcuts from "../plugins/withLockerShortcuts.js";
 import { createReview, findShortcutReservation } from "../src/shortcut-review.ts";
 import { physicalId, mobileBase } from "../src/live-hold-contract.ts";
-import { canUnlock, requestOnce } from "../src/live-access-contract.ts";
+import { canUnlock, readUnlockChecks, requestOnce } from "../src/live-access-contract.ts";
 
 const startTime = "2032-01-01T12:00:00Z";
 const endTime = "2032-01-01T13:00:00Z";
@@ -60,22 +60,93 @@ test("no guessing on missing, mismatched, incomplete, ambiguous or interrupted r
     async () => { valid = false; return active; }, () => valid), undefined);
 });
 
-test("only explicit confirmation can send, and only once even after a lost response", async () => {
+test("rapid Cancel, Back and Done cannot dismiss during preparation or dispatch", async () => {
   const review = createReview(60000, () => 0);
-  let posts = 0, pending;
-  const send = valid => {
-    pending = requestOnce(null, null, async () => "saved", valid, async key => {
+  const cancel = review.phase();
+  const saved = Promise.withResolvers();
+  const posted = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const phases = [];
+  let writes = 0;
+  const posts = [];
+  const confirm = () => review.confirm(async gate => {
+    await requestOnce(null, null, () => {
+      writes++;
+      return saved.promise;
+    }, gate.valid, key => {
+      gate.markDispatched(key);
+      posts.push(key);
+      posted.resolve();
+      return response.promise;
+    });
+  }, phase => phases.push(phase));
+
+  const pending = confirm();
+  const sending = review.phase();
+  assert.equal(review.busy(), true);
+  assert.equal(review.dismiss(cancel), false);
+  assert.equal(review.dismiss(sending), false);
+  await confirm();
+  assert.equal(writes, 1);
+  assert.deepEqual(posts, []);
+  saved.resolve("saved");
+  await posted.promise;
+  assert.equal(review.dismiss(sending), false);
+  assert.equal(review.dismiss(cancel), false);
+  assert.equal(review.valid(), true);
+  await confirm();
+  assert.deepEqual(phases, ["sending"]);
+  response.resolve({ status: "OUTPUT_PULSE_COMPLETED" });
+  await pending;
+  await confirm();
+  assert.deepEqual(posts, ["saved"]);
+  assert.deepEqual(phases, ["sending", { tracking: "saved" }]);
+  assert.equal(review.busy(), false);
+  assert.equal(review.dismiss(cancel), false);
+  assert.equal(review.dismiss(sending), false);
+  assert.equal(review.dismiss(review.phase()), true);
+  assert.equal(review.dismiss(review.phase()), false);
+});
+
+test("lost response survives backgrounding and Done with read-only recovery and no duplicate confirmation", async () => {
+  const review = createReview(60000, () => 0);
+  let persisted;
+  let posts = 0;
+  const confirm = () => review.confirm(async gate => {
+    await requestOnce(null, null, async () => (persisted = "saved"), gate.valid, async key => {
+      gate.markDispatched(key);
       posts++;
-      assert.equal(key, "saved");
+      review.cancel();
       throw Error("response lost");
     });
-  };
+  }, () => {});
   assert.equal(posts, 0);
-  review.confirm(send);
-  review.confirm(send);
-  await assert.rejects(pending, /response lost/);
-  review.confirm(send);
+  await confirm();
+  assert.deepEqual(review.phase(), { tracking: persisted });
+  assert.equal(review.dismiss(review.phase()), true);
+  for (const command of [null, { status: "PENDING" }, { status: "OUTCOME_UNKNOWN" }]) {
+    const checks = await readUnlockChecks(async () => null, async () => persisted, async key => {
+      assert.equal(key, "saved");
+      return command;
+    });
+    assert.deepEqual(checks.command, command);
+    await confirm();
+  }
   assert.equal(posts, 1);
+});
+
+test("failed preparation allows Done without repeating the write", async () => {
+  const review = createReview(60000, () => 0);
+  let attempts = 0;
+  const confirm = () => review.confirm(async () => {
+    attempts++;
+    throw Error("key storage unavailable");
+  }, () => {});
+  await confirm();
+  await confirm();
+  assert.equal(attempts, 1);
+  assert.equal(review.phase(), "not-sent");
+  assert.equal(review.dismiss(review.phase()), true);
 });
 
 test("cancellation, expiry or a stale READY while saving the key prevent dispatch", async () => {
@@ -85,20 +156,21 @@ test("cancellation, expiry or a stale READY while saving the key prevent dispatc
     door: { state: "CLOSED", observedAt: startTime, expiresAt, fresh: true },
     output: { state: "INACTIVE", expiresAt } };
   for (const event of ["cancel", "expire", "stale"]) {
-    let now = 0, pending;
+    let now = 0, posts = 0;
     const review = createReview(event === "expire" ? 100 : 60000, () => now);
-    review.confirm(valid => {
-      pending = requestOnce(null, null, async () => {
+    await review.confirm(async gate => {
+      await requestOnce(null, null, async () => {
         if (event === "cancel") review.cancel();
         else now = event === "expire" ? 100 : 5000;
         return "saved";
-      }, () => valid() && canUnlock(mobileBase, { value: active }, ready, 0, now), assert.fail);
-    });
-    assert.equal(await pending, null);
+      }, () => gate.valid() && canUnlock(mobileBase, { value: active }, ready, 0, now), async () => { posts++; });
+    }, () => {});
+    assert.equal(posts, 0);
+    assert.equal(review.phase(), "not-sent");
     assert.equal(review.claimed(), true);
   }
   const cancelled = createReview(5000, () => 0);
-  cancelled.cancel();
-  cancelled.confirm(assert.fail);
-  createReview(0, () => 0).confirm(assert.fail);
+  assert.equal(cancelled.dismiss("ready"), true);
+  await cancelled.confirm(assert.fail, assert.fail);
+  await createReview(0, () => 0).confirm(assert.fail, assert.fail);
 });
